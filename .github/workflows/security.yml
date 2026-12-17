@@ -1,0 +1,145 @@
+# Secret scanning and SAST on every pull request and every push to main.
+# SAST is Semgrep with the p/default pack, which includes JavaScript and
+# TypeScript security rules. CodeQL is not configured: this repository has no
+# JavaScript or TypeScript for that analyzer. See docs/ci.md.
+name: Security
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secrets:
+    name: Secret scanning
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        # actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install gitleaks
+        shell: bash
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: |
+          set -euo pipefail
+          if [[ "$(uname -m)" != "x86_64" ]]; then
+            echo "The gitleaks archive is pinned for linux_x64 (ubuntu-latest)." >&2
+            exit 1
+          fi
+
+          version="8.30.1"
+          archive="gitleaks_${version}_linux_x64.tar.gz"
+          archive_checksum="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+          # gitleaks 8.30.1 config, commit 83d9cd684c87d95d656c1458ef04895a7f1cbd8e
+          config_sha="83d9cd684c87d95d656c1458ef04895a7f1cbd8e"
+          config_checksum="e163e53b9e7e8a8511e77271e2b323ed057759542a6d988258afe3a1fa329caf"
+
+          workdir="$(mktemp -d)"
+          trap 'rm -rf "$workdir"' EXIT
+
+          curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
+            --output "${workdir}/${archive}" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${version}/${archive}"
+          echo "${archive_checksum}  ${workdir}/${archive}" | sha256sum -c -
+          tar -xzf "${workdir}/${archive}" -C "$workdir" gitleaks
+
+          curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
+            --output "${workdir}/gitleaks.toml" \
+            "https://raw.githubusercontent.com/gitleaks/gitleaks/${config_sha}/config/gitleaks.toml"
+          echo "${config_checksum}  ${workdir}/gitleaks.toml" | sha256sum -c -
+
+          mkdir -p "${HOME}/.local/bin" "${HOME}/.local/share"
+          install -m 0755 "${workdir}/gitleaks" "${HOME}/.local/bin/gitleaks"
+          install -m 0644 "${workdir}/gitleaks.toml" "${HOME}/.local/share/gitleaks.toml"
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+          "${HOME}/.local/bin/gitleaks" version
+
+      - name: Scan for secrets
+        shell: bash
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+          GITLEAKS_CONFIG: ""
+        run: |
+          set -euo pipefail
+          gitleaks detect \
+            --source . \
+            --config "${HOME}/.local/share/gitleaks.toml" \
+            --platform github \
+            --redact=100 \
+            --no-banner \
+            --no-color \
+            --ignore-gitleaks-allow \
+            --exit-code 1
+
+  sast:
+    name: Semgrep SAST
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        # actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        # actions/setup-python@v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+
+      - name: Install Semgrep
+        shell: bash
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+          SEMGREP_APP_TOKEN: ""
+          SEMGREP_SEND_METRICS: "off"
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check "semgrep==1.190.0"
+
+      - name: Semgrep scan
+        shell: bash
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+          SEMGREP_APP_TOKEN: ""
+          SEMGREP_SEND_METRICS: "off"
+          SEMGREP_ENABLE_VERSION_CHECK: "0"
+          OTEL_SDK_DISABLED: "true"
+        run: |
+          set -euo pipefail
+          semgrep scan \
+            --config p/default \
+            --oss-only \
+            --metrics=off \
+            --disable-version-check \
+            --severity ERROR \
+            --severity WARNING \
+            --error \
+            --exclude node_modules \
+            --exclude dist \
+            --exclude build \
+            --exclude coverage
