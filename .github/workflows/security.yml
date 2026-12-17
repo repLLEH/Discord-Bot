@@ -1,7 +1,8 @@
 # Secret scanning and SAST on every pull request and every push to main.
-# SAST is Semgrep with the p/default pack, which includes JavaScript and
-# TypeScript security rules. CodeQL is not configured: this repository has no
-# JavaScript or TypeScript for that analyzer. See docs/ci.md.
+# SAST is Semgrep with p/default, which includes Python rules (eval,
+# subprocess shell=True). CodeQL for Python is not configured: main has no
+# Python yet, and this run cannot read the repository code-scanning setup.
+# pytest, mypy, and pip-audit are in python.yml. See docs/ci.md.
 name: Security
 
 on:
@@ -142,4 +143,9 @@ jobs:
             --exclude node_modules \
             --exclude dist \
             --exclude build \
-            --exclude coverage
+            --exclude coverage \
+            --exclude .venv \
+            --exclude venv \
+            --exclude __pycache__ \
+            --exclude .mypy_cache \
+            --exclude .pytest_cache
