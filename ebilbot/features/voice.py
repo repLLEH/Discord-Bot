@@ -1,0 +1,295 @@
+"""Voice-channel join/leave and internet radio."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+import discord
+from discord.ext import commands
+
+from ebilbot.domain.radio import (
+    DEBUG_STREAM_URL,
+    DEBUG_VARIANTS,
+    DEBUG_WAIT_SECONDS,
+    DFM,
+    OPUS_FFMPEG,
+    OPUS_RECORD,
+    ROTATION,
+    SELECTABLE,
+    STABLE_FFMPEG,
+    TEST_STATIONS,
+    TEST_WAIT_SECONDS,
+    resolve_station,
+)
+from ebilbot.registry import Feature, registry
+
+logger = logging.getLogger(__name__)
+
+
+@registry.feature
+class VoiceFeature(Feature):
+    title = "🎵 Музыка и радио"
+    order = 50
+
+    @commands.command(name="join", aliases=["подключиться"], brief="подключиться к вашему голосовому каналу")
+    @commands.guild_only()
+    async def join(self, ctx: commands.Context[Any]) -> None:
+        channel = _author_channel(ctx)
+        if channel is None:
+            await ctx.reply("❌ Вы не подключены к голосовому каналу!")
+            return
+        if ctx.voice_client is not None:
+            current = getattr(ctx.voice_client.channel, "name", "голосовой")
+            await ctx.reply(f"✅ Я уже в канале **{current}**")
+            return
+        try:
+            await channel.connect()
+        except discord.ClientException as exc:
+            await ctx.reply(f"❌ Ошибка подключения: {exc}")
+            return
+        await ctx.reply(f"✅ Подключился к каналу **{channel.name}**")
+
+    @commands.command(name="leave", aliases=["отключиться"], brief="выйти из голосового канала")
+    @commands.guild_only()
+    async def leave(self, ctx: commands.Context[Any]) -> None:
+        voice = ctx.voice_client
+        if voice is None:
+            await ctx.reply("❌ Я не подключен к голосовому каналу")
+            return
+        await voice.disconnect(force=False)
+        await ctx.reply("✅ Отключился от голосового канала")
+
+    @commands.command(name="stop", aliases=["стоп"], brief="остановить воспроизведение")
+    @commands.guild_only()
+    async def stop(self, ctx: commands.Context[Any]) -> None:
+        voice = ctx.voice_client
+        if isinstance(voice, discord.VoiceClient) and (voice.is_playing() or voice.is_paused()):
+            voice.stop()
+            await ctx.reply("⏹️ Воспроизведение остановлено")
+            return
+        await ctx.reply("❌ Ничего не воспроизводится")
+
+    @commands.command(name="radio", aliases=["радио"], brief="включить первую доступную станцию")
+    @commands.guild_only()
+    async def radio(self, ctx: commands.Context[Any]) -> None:
+        voice = await self._ensure_playback(ctx)
+        if voice is None:
+            return
+        status = await ctx.send("🔄 Ищу рабочую радиостанцию...")
+        for station in ROTATION:
+            await status.edit(content=f"🔄 Пробую **{station.name}**...")
+            playing = await self._attempt(voice, station.url, STABLE_FFMPEG, station.name)
+            if playing:
+                embed = discord.Embed(
+                    title="📻 Радио включено!",
+                    description=f"**{station.name}**\n{station.description}",
+                    color=0x00FF00,
+                )
+                embed.add_field(name="Статус", value="🔴 В эфире", inline=True)
+                embed.add_field(name="Качество", value="Высокое", inline=True)
+                embed.add_field(name="Команды", value="`!stop` — остановить", inline=True)
+                await status.edit(content="", embed=embed)
+                return
+        await status.edit(
+            content="❌ Не удалось подключиться к радиостанциям. Попробуйте `!radio_simple` для упрощенной версии."
+        )
+
+    @commands.command(name="radio_simple", aliases=["радио_простое"], brief="включить DFM без перебора станций")
+    @commands.guild_only()
+    async def radio_simple(self, ctx: commands.Context[Any]) -> None:
+        voice = await self._ensure_playback(ctx)
+        if voice is None:
+            return
+        await ctx.send("🔄 Подключаюсь к DFM (упрощенный режим)...")
+        playing = await self._attempt(voice, DFM.url, STABLE_FFMPEG, "DFM")
+        if not playing:
+            await ctx.reply("❌ Не удалось запустить DFM. Попробуйте `!radio_select dfm`")
+            return
+        embed = discord.Embed(title="📻 DFM включено!", description="**DFM** — Танцевальная музыка", color=0x00FF00)
+        embed.add_field(name="Режим", value="Упрощенный", inline=True)
+        embed.add_field(name="Статус", value="🔴 Играет", inline=True)
+        await ctx.reply(embed=embed)
+
+    @commands.command(name="radio_select", aliases=["радио_выбор"], brief="список станций или запуск одной из них")
+    @commands.guild_only()
+    async def radio_select(self, ctx: commands.Context[Any], station_name: str | None = None) -> None:
+        if not station_name:
+            await ctx.reply(embed=_catalog_embed())
+            return
+        station = resolve_station(station_name)
+        if station is None:
+            await ctx.reply(
+                f"❌ Станция '{station_name}' не найдена. Используйте `!radio_select` для списка станций."
+            )
+            return
+        voice = await self._ensure_playback(ctx)
+        if voice is None:
+            return
+        status = await ctx.send(f"🔄 Подключаюсь к **{station.name}**...")
+        playing = await self._attempt(voice, station.url, STABLE_FFMPEG, station.name)
+        if not playing:
+            await status.edit(content=f"❌ Не удалось подключиться к **{station.name}**. Попробуйте другую станцию.")
+            return
+        embed = discord.Embed(
+            title=f"{station.emoji} {station.name} включено!",
+            description=station.description,
+            color=0x00FF00,
+        )
+        embed.add_field(name="Статус", value="🔴 В эфире", inline=True)
+        embed.add_field(name="Команды", value="`!stop` — остановить\n`!radio_select` — сменить", inline=True)
+        embed.add_field(name="URL", value=f"`{station.url}`", inline=False)
+        await status.edit(content="", embed=embed)
+
+    @commands.command(name="radio_fix", aliases=["радио_фикс"], brief="включить Radio Record через Opus")
+    @commands.guild_only()
+    async def radio_fix(self, ctx: commands.Context[Any]) -> None:
+        voice = await self._ensure_playback(ctx)
+        if voice is None:
+            return
+        await ctx.send("🔄 Пробую Opus кодек...")
+        playing = await self._attempt(voice, OPUS_RECORD.url, OPUS_FFMPEG, "Radio Record", opus=True)
+        if not playing:
+            await ctx.reply("❌ Opus кодек тоже не работает. Проверьте настройки FFmpeg.")
+            return
+        embed = discord.Embed(
+            title="📻 Радио включено! (Opus)",
+            description="Воспроизводится: **Radio Record**",
+            color=0x00FF00,
+        )
+        embed.add_field(name="Кодек", value="Opus", inline=True)
+        embed.add_field(name="Статус", value="🔴 В эфире", inline=True)
+        await ctx.reply(embed=embed)
+
+    @commands.command(name="radio_debug", aliases=["радио_дебуг"], brief="перебрать настройки FFmpeg")
+    @commands.guild_only()
+    async def radio_debug(self, ctx: commands.Context[Any]) -> None:
+        voice = await self._ensure_playback(ctx)
+        if voice is None:
+            return
+        embed = discord.Embed(title="🔧 Диагностика радио", color=0x0099FF)
+        for name, options in DEBUG_VARIANTS:
+            await self._halt(voice)
+            await ctx.send(f"🔄 Тестирую: **{name}**")
+            try:
+                source = _ffmpeg_source(DEBUG_STREAM_URL, options, opus=False)
+                voice.play(source, after=_after(name))
+                await asyncio.sleep(DEBUG_WAIT_SECONDS)
+                if voice.is_playing():
+                    embed.add_field(name=f"✅ {name}", value="Воспроизводится успешно", inline=False)
+                    break
+                embed.add_field(name=f"❌ {name}", value="Не воспроизводится", inline=False)
+            except Exception as exc:
+                embed.add_field(name=f"❌ {name}", value=f"Ошибка: {str(exc)[:100]}", inline=False)
+        await ctx.reply(embed=embed)
+
+    @commands.command(name="radio_test", aliases=["радио_тест"], brief="проверить тестовые потоки")
+    @commands.guild_only()
+    async def radio_test(self, ctx: commands.Context[Any]) -> None:
+        voice = await self._ensure_playback(ctx)
+        if voice is None:
+            return
+        embed = discord.Embed(title="🔧 Тест радиостанций", color=0x0099FF)
+        for station in TEST_STATIONS:
+            await self._halt(voice)
+            try:
+                source = _ffmpeg_source(station.url, OPUS_FFMPEG, opus=False)
+                voice.play(source, after=_after(station.name))
+                await asyncio.sleep(TEST_WAIT_SECONDS)
+                if voice.is_playing():
+                    embed.add_field(name=f"✅ {station.name}", value=f"Работает\n`{station.url}`", inline=False)
+                    voice.stop()
+                else:
+                    embed.add_field(name=f"❌ {station.name}", value=f"Не работает\n`{station.url}`", inline=False)
+            except Exception as exc:
+                embed.add_field(
+                    name=f"❌ {station.name}",
+                    value=f"Ошибка: {str(exc)[:100]}\n`{station.url}`",
+                    inline=False,
+                )
+        await ctx.reply(embed=embed)
+
+    async def _ensure_playback(self, ctx: commands.Context[Any]) -> Any:
+        channel = _author_channel(ctx)
+        if channel is None:
+            await ctx.reply("❌ Вы не подключены к голосовому каналу!")
+            return None
+        voice = ctx.voice_client
+        if voice is None:
+            try:
+                voice = await channel.connect()
+            except discord.ClientException as exc:
+                await ctx.reply(f"❌ Ошибка подключения: {exc}")
+                return None
+        await self._halt(voice)
+        return voice
+
+    async def _halt(self, voice: Any) -> None:
+        if voice.is_playing() or voice.is_paused():
+            voice.stop()
+            await asyncio.sleep(self.services.settings.radio_stop_seconds)
+
+    async def _attempt(
+        self,
+        voice: Any,
+        url: str,
+        options: dict[str, str],
+        label: str,
+        *,
+        opus: bool = False,
+    ) -> bool:
+        await self._halt(voice)
+        try:
+            source = _ffmpeg_source(url, options, opus=opus)
+            voice.play(source, after=_after(label))
+            await asyncio.sleep(self.services.settings.radio_stabilize_seconds)
+            return bool(voice.is_playing())
+        except Exception:
+            logger.exception("Playback failed for %s", label)
+            if voice.is_playing():
+                voice.stop()
+            await asyncio.sleep(self.services.settings.radio_stop_seconds)
+            return False
+
+
+def _ffmpeg_source(url: str, options: dict[str, str], *, opus: bool) -> discord.AudioSource:
+    before_options = options.get("before_options")
+    extra = options.get("options")
+    if opus:
+        return discord.FFmpegOpusAudio(url, before_options=before_options, options=extra)
+    return discord.FFmpegPCMAudio(url, before_options=before_options, options=extra)
+
+
+def _author_channel(ctx: commands.Context[Any]) -> discord.VoiceChannel | discord.StageChannel | None:
+    voice = getattr(ctx.author, "voice", None)
+    channel = getattr(voice, "channel", None)
+    if isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
+        return channel
+    return None
+
+
+def _after(label: str) -> Any:
+    def callback(error: BaseException | None) -> None:
+        if error:
+            logger.error("Player %s: %s", label, error)
+        else:
+            logger.info("Player %s stopped", label)
+
+    return callback
+
+
+def _catalog_embed() -> discord.Embed:
+    embed = discord.Embed(
+        title="📻 Доступные радиостанции",
+        description="Выберите радиостанцию командой `!radio_select <название>`",
+        color=0x0099FF,
+    )
+    for station in SELECTABLE:
+        embed.add_field(
+            name=f"{station.emoji} {station.name}",
+            value=f"`!radio_select {station.key}`\n{station.description}",
+            inline=True,
+        )
+    embed.set_footer(text="Пример: !radio_select dfm")
+    return embed
