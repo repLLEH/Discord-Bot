@@ -1,0 +1,68 @@
+# Конфигурация, секреты и запуск
+
+Секреты читаются только из окружения. Файл `.env` в git не входит (см. `.gitignore`). В репозитории лежит `.env.example` с пустыми значениями.
+
+`Settings.__repr__` не печатает токен и ключи. Не логируйте `settings.discord_token`, query-параметр `appid` и заголовок `Authorization`.
+
+## Переменные
+
+| Переменная | Обязательна | По умолчанию | Смысл |
+| --- | --- | --- | --- |
+| `DISCORD_TOKEN` | да, иначе процесс завершается с кодом 1 | пусто | Токен бота |
+| `OPENWEATHER_API_KEY` | для `!погода` и части `!тест` | пусто | Ключ OpenWeatherMap |
+| `TWITCH_CLIENT_ID` | для Twitch, вместе с секретом | пусто | Приложение на dev.twitch.tv |
+| `TWITCH_CLIENT_SECRET` | для Twitch | пусто | Client credentials, не пользовательский OAuth |
+| `COMMAND_PREFIX` | нет | `!` | Префикс. Регистр префикса важен, регистр имени команды — нет |
+| `TIMEZONE` | нет | `Europe/Minsk` | Зона IANA для `!время` и границ суток в прогнозе |
+| `DATA_PATH` | нет | `data/state.json` | Файл состояния. Каталог `data/` в gitignore |
+| `TWITCH_POLL_MINUTES` | нет | `2` | Период опроса стримов, минимум 1 |
+| `CRYPTO_CACHE_SECONDS` | нет | `60` | TTL котировки |
+| `RADIO_STABILIZE_SECONDS` | нет | `4` | Сколько ждать, пока поток реально заиграет |
+| `RADIO_STOP_SECONDS` | нет | `2` | Пауза после `stop()` перед следующим FFmpeg |
+| `LOG_LEVEL` | нет | `INFO` | Уровень `logging` |
+
+Неизвестная `TIMEZONE` или нечисловой интервал дают `SystemExit(2)` и сообщение в лог, без частичного старта.
+
+`CLIENT_ID` из `.env.example` референса сюда не переносился: код референса его не читал.
+
+## Discord
+
+1. Приложение на https://discord.com/developers/applications, бот, токен в `DISCORD_TOKEN`.
+2. Включить привилегированный intent **Message Content**. Без него префиксные команды не видят текст. В коде включены `Intents.default()` и `message_content`.
+3. Пригласить бота на сервер с правами: View Channels, Send Messages, Embed Links, Read Message History, Add Reactions, Connect, Speak.
+
+Slash-команды не регистрируются. Пользователи пишут `!помощь`.
+
+Голос: на машине должен быть исполняемый файл `ffmpeg` в `PATH`. Библиотеки `PyNaCl` и `davey` ставятся из `requirements.txt`. Без `davey` discord.py 2.7 отказывается поднимать voice (`davey library needed in order to use voice`).
+
+## Внешние API
+
+- Погода: `https://api.openweathermap.org/data/2.5/forecast`, `units=metric`, `lang=ru`.
+- Котировки: CoinPaprika `tickers`, `search`, `global`. Ключ не нужен.
+- NASDAQ: запроса цены нет, только ссылка TradingView. Так мы не повторяем запасное «выдуманное» число из `bot_backup.py`.
+- Twitch: `POST https://id.twitch.tv/oauth2/token` с `grant_type=client_credentials`, затем Helix. Токен живёт в памяти. При ответе 401 клиент запрашивает новый и повторяет вызов один раз.
+
+## Запуск
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+# заполнить .env локально
+python -m ebilbot
+```
+
+Тот же вход: скрипт `ebilbot` после установки пакета. Разработка:
+
+```bash
+pip install -e ".[dev]"
+pytest
+mypy
+```
+
+Проверки CI — workflow `.github/workflows/ci.yml`: Python 3.12, `pytest`, `mypy`.
+
+Процесс один. Остановка — сигнал терминала; `EbilBot.close` закрывает HTTP-сессию, `cog_unload` отменяет цикл Twitch. Отдельный systemd-unit в репозиторий не кладётся: достаточно `WorkingDirectory` на каталог бота и `ExecStart` на `python -m ebilbot` с `EnvironmentFile` на `.env`, который лежит вне git.
+
+Каталог `data/` должен быть доступен на запись тому пользователю, под которым запущен процесс. Файл можно удалить: бот начнёт с пустых подписок и разрешённых «всех каналов».
