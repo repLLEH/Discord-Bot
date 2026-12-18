@@ -9,6 +9,7 @@ from typing import Any
 import discord
 from discord.ext import commands
 
+from ebilbot.command_guard import log_failure
 from ebilbot.domain.audit import (
     EVENT_TYPES,
     KNOWN_EVENT_KEYS,
@@ -365,8 +366,8 @@ class AuditLogFeature(Feature):
         embed = discord.Embed(title=event_title(key), description=text, color=_color(key))
         try:
             await send(embed=embed)
-        except discord.HTTPException:
-            logger.warning("Audit log send failed guild=%s event=%s", guild_id, key, exc_info=True)
+        except Exception as exc:
+            log_failure(f"Audit log guild={guild_id} event={key}", exc)
 
 
 def _color(key: str) -> int:

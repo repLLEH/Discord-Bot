@@ -1,17 +1,15 @@
 """Forecast commands."""
 
-import logging
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import discord
 from discord.ext import commands
 
+from ebilbot.command_guard import log_failure, safe_reply
 from ebilbot.domain.weather import CITIES, format_forecast, resolve_city
 from ebilbot.phrases import NO_WEATHER_KEY, WEATHER_ERROR
 from ebilbot.registry import registry, Feature
-
-logger = logging.getLogger(__name__)
 
 
 @registry.feature
@@ -31,9 +29,9 @@ class WeatherFeature(Feature):
                 await self._reply_city(ctx, city_name, timezone)
                 return
             await self._reply_defaults(ctx, timezone)
-        except Exception:
-            logger.exception("Weather command failed")
-            await ctx.reply(WEATHER_ERROR)
+        except Exception as exc:
+            log_failure("Weather command", exc)
+            await safe_reply(ctx, WEATHER_ERROR, command_name="погода")
 
     async def _reply_city(self, ctx: commands.Context[Any], city_name: str, timezone: ZoneInfo) -> None:
         query, display = resolve_city(city_name)

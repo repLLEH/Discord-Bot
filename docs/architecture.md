@@ -57,7 +57,7 @@ ebilbot/bot.py           intents, prefix, on_message, on_command_error
 5. Упоминание бота в разрешённом канале получает реакцию 👋.
 6. Дальше обычный `process_commands`.
 
-Неизвестная команда, нет прав, нет аргумента, команда только для сервера — ответы в `ebilbot/phrases.py`, обработчик `EbilBot.on_command_error`.
+Неизвестная команда, нет прав, нет аргумента, команда только для сервера — ответы в `ebilbot/phrases.py`, обработчик `EbilBot.on_command_error`. Непойманное исключение в теле команды ловит оболочка `ebilbot/command_guard.py`: в журнал уходят тип и traceback, в чат — `phrases.ERROR`, процесс остаётся жить. Сбой `reply` логируется отдельно и наружу не летит.
 
 ## Состояние
 
