@@ -2,17 +2,28 @@
 
 from __future__ import annotations
 
+import logging
+import math
 import time
 from collections.abc import Callable
 from typing import Any
 
 from ebilbot.cache import TtlCache
 from ebilbot.domain.crypto import COIN_IDS, Quote, normalize_symbol, tradingview_link
-from ebilbot.http_client import HttpClient
+from ebilbot.http_client import HttpClient, HttpResult
+
+logger = logging.getLogger(__name__)
 
 GLOBAL_URL = "https://api.coinpaprika.com/v1/global"
 SEARCH_URL = "https://api.coinpaprika.com/v1/search"
 TICKER_URL = "https://api.coinpaprika.com/v1/tickers"
+
+
+class CryptoError(Exception):
+    """A price fetch failed or the payload could not be read.
+
+    The message is static so logs never include response bodies or URLs.
+    """
 
 
 class CryptoClient:
@@ -48,8 +59,21 @@ class CryptoClient:
         return found
 
     async def status(self) -> str:
-        result = await self.http.request_json("GET", f"{TICKER_URL}/btc-bitcoin")
+        try:
+            result = await self._get(f"{TICKER_URL}/btc-bitcoin")
+        except CryptoError:
+            return "error"
         return "ok" if result.status == 200 else "error"
+
+    async def _get(self, url: str, *, params: dict[str, str] | None = None) -> HttpResult:
+        try:
+            result = await self.http.request_json("GET", url, params=params)
+        except Exception as exc:
+            logger.warning("Price fetch failed: %s", type(exc).__name__)
+            raise CryptoError("price fetch failed") from None
+        if result.status == 0 or result.status == 429 or result.status >= 500:
+            raise CryptoError("price fetch failed")
+        return result
 
     async def _coin(self, symbol: str) -> Quote:
         now = self._clock()
@@ -68,19 +92,22 @@ class CryptoClient:
         return quote
 
     async def _ticker(self, symbol: str, coin_id: str) -> Quote | None:
-        result = await self.http.request_json("GET", f"{TICKER_URL}/{coin_id}")
-        if result.status != 200 or not isinstance(result.data, dict):
+        result = await self._get(f"{TICKER_URL}/{coin_id}")
+        if result.status != 200:
             return None
+        if not isinstance(result.data, dict):
+            raise CryptoError("bad price response")
         quotes = result.data.get("quotes")
         usd = quotes.get("USD") if isinstance(quotes, dict) else None
-        if not isinstance(usd, dict) or not isinstance(usd.get("price"), (int, float)):
+        price = _finite_number(usd.get("price")) if isinstance(usd, dict) else None
+        if price is None:
             return None
-        change = usd.get("percent_change_24h")
+        change = _finite_number(usd.get("percent_change_24h")) if isinstance(usd, dict) else None
         return Quote(
             symbol=symbol,
             kind="coin",
-            price=float(usd["price"]),
-            change_24h=float(change) if isinstance(change, (int, float)) else 0.0,
+            price=price,
+            change_24h=0.0 if change is None else change,
             link=tradingview_link(symbol),
         )
 
@@ -89,8 +116,7 @@ class CryptoClient:
         cached = self.cache.get(f"search:{symbol}", now)
         if isinstance(cached, str):
             return cached or None
-        result = await self.http.request_json(
-            "GET",
+        result = await self._get(
             SEARCH_URL,
             params={"q": symbol, "c": "currencies", "limit": "10"},
         )
@@ -104,12 +130,12 @@ class CryptoClient:
         cached = self.cache.get("dominance", now)
         if isinstance(cached, Quote):
             return cached
-        result = await self.http.request_json("GET", GLOBAL_URL)
+        result = await self._get(GLOBAL_URL)
         price: float | None = None
-        if result.status == 200 and isinstance(result.data, dict):
-            raw = result.data.get("bitcoin_dominance_percentage")
-            if isinstance(raw, (int, float)):
-                price = float(raw)
+        if result.status == 200:
+            if not isinstance(result.data, dict):
+                raise CryptoError("bad price response")
+            price = _finite_number(result.data.get("bitcoin_dominance_percentage"))
         quote = Quote(
             symbol="btc.d",
             kind="dominance",
@@ -131,6 +157,22 @@ class CryptoClient:
             link=tradingview_link("nasdaq"),
             note="Фондовый рынок США",
         )
+
+
+def _finite_number(value: Any) -> float | None:
+    """Convert a JSON number without raising. Overflow and non-finite values are missing data."""
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, int) and value.bit_length() > 64:
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
 
 
 def _pick_currency_id(payload: Any, symbol: str) -> str | None:
