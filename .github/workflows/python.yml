@@ -1,0 +1,279 @@
+# pytest, mypy, and pip-audit for the discord.py bot.
+# Complements the bot workflow CI / test (pip install -e ".[dev]", pytest, mypy
+# on Python 3.12). Those commands run here once pyproject.toml or a requirements
+# file exists, including on main before that workflow is merged.
+# Secret scanning and SAST stay in security.yml and run on every pull request.
+name: Python
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: python-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: pytest, mypy, pip-audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        # actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Detect Python project
+        id: project
+        shell: bash
+        run: |
+          set -euo pipefail
+          present="false"
+          python_version="3.12"
+          if [[ -f pyproject.toml || -f requirements.txt || -f requirements-dev.txt ]]; then
+            present="true"
+            if [[ -f .python-version ]]; then
+              python_version="$(head -n 1 .python-version)"
+              python_version="${python_version//[[:space:]]/}"
+            fi
+            if [[ -z "${python_version}" ]]; then
+              echo "Python version file is empty." >&2
+              exit 1
+            fi
+            if [[ ! "${python_version}" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+              echo "Unsupported Python version spec: ${python_version}" >&2
+              exit 1
+            fi
+          else
+            echo "No pyproject.toml or requirements file yet. pytest, mypy, and pip-audit run on the commit that adds them."
+            {
+              echo "### Python checks"
+              echo
+              echo "No \`pyproject.toml\`, \`requirements.txt\`, or \`requirements-dev.txt\` yet. pytest, mypy, and pip-audit run on the commit that adds them. Secret scanning and SAST still run."
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+          {
+            echo "present=${present}"
+            echo "python_version=${python_version}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Setup Python
+        if: steps.project.outputs.present == 'true'
+        # actions/setup-python@v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ steps.project.outputs.python_version }}
+
+      - name: Install
+        id: install
+        if: steps.project.outputs.present == 'true'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check "pip==26.3.1" "pip-audit==2.10.1"
+          if [[ -f pyproject.toml ]]; then
+            has_dev="$(python - << 'PY'
+          import pathlib
+          import tomllib
+          data = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))
+          extras = (data.get("project") or {}).get("optional-dependencies") or {}
+          print("yes" if "dev" in extras else "no")
+          PY
+          )"
+            if [[ "${has_dev}" == "yes" ]]; then
+              python -m pip install --disable-pip-version-check -e ".[dev]"
+            else
+              python -m pip install --disable-pip-version-check -e .
+            fi
+          else
+            if [[ -f requirements.txt ]]; then
+              python -m pip install --disable-pip-version-check -r requirements.txt
+            fi
+            if [[ -f requirements-dev.txt ]]; then
+              python -m pip install --disable-pip-version-check -r requirements-dev.txt
+            fi
+          fi
+          python -c "import pytest" || python -m pip install --disable-pip-version-check "pytest>=8"
+          python -c "import mypy" || python -m pip install --disable-pip-version-check "mypy>=1.11"
+
+      - name: Tests
+        if: steps.project.outputs.present == 'true' && steps.install.outcome == 'success' && (success() || failure())
+        shell: bash
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: pytest
+
+      - name: Typecheck
+        if: steps.project.outputs.present == 'true' && steps.install.outcome == 'success' && (success() || failure())
+        shell: bash
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: mypy
+
+      - name: Dependency vulnerability audit
+        if: steps.project.outputs.present == 'true' && steps.install.outcome == 'success' && (success() || failure())
+        shell: bash
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: |
+          set -euo pipefail
+          report="$(mktemp)"
+          set +e
+          pip-audit --local --skip-editable --format json --progress-spinner off --aliases on --desc off -o "${report}"
+          status=$?
+          set -e
+          if [[ ! -s "${report}" ]]; then
+            echo "pip-audit did not write a report (exit ${status})." >&2
+            exit 1
+          fi
+          python - "${report}" << 'PY'
+          import json
+          import sys
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          RANKS = {"CRITICAL": 4, "HIGH": 3, "MODERATE": 2, "MEDIUM": 2, "LOW": 1}
+
+          def roundup(value: float) -> float:
+              int_input = int(value * 100000)
+              if int_input % 10000 == 0:
+                  return int_input / 100000.0
+              return (int(int_input / 10000) + 1) / 10.0
+
+          def cvss_v3_score(vector: str) -> float | None:
+              if not vector.startswith("CVSS:3."):
+                  return None
+              metrics: dict[str, str] = {}
+              for part in vector.split("/")[1:]:
+                  if ":" not in part:
+                      continue
+                  key, val = part.split(":", 1)
+                  metrics[key] = val
+              required = ("AV", "AC", "PR", "UI", "S", "C", "I", "A")
+              if any(key not in metrics for key in required):
+                  return None
+              try:
+                  av = {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.20}[metrics["AV"]]
+                  ac = {"L": 0.77, "H": 0.44}[metrics["AC"]]
+                  scope_changed = metrics["S"] == "C"
+                  if scope_changed:
+                      pr = {"N": 0.85, "L": 0.68, "H": 0.50}[metrics["PR"]]
+                  else:
+                      pr = {"N": 0.85, "L": 0.62, "H": 0.27}[metrics["PR"]]
+                  ui = {"N": 0.85, "R": 0.62}[metrics["UI"]]
+                  cia = {"H": 0.56, "L": 0.22, "N": 0.0}
+                  c = cia[metrics["C"]]
+                  i = cia[metrics["I"]]
+                  a = cia[metrics["A"]]
+              except KeyError:
+                  return None
+              impact = 1 - ((1 - c) * (1 - i) * (1 - a))
+              if scope_changed:
+                  impact_sub = 7.52 * (impact - 0.029) - 3.25 * ((impact - 0.02) ** 15)
+              else:
+                  impact_sub = 6.42 * impact
+              exploit = 8.22 * av * ac * pr * ui
+              if impact <= 0:
+                  raw = 0.0
+              elif scope_changed:
+                  raw = min(1.08 * (impact_sub + exploit), 10)
+              else:
+                  raw = min(impact_sub + exploit, 10)
+              return roundup(raw)
+
+          def rank_from_score(score: float) -> int:
+              if score >= 9.0:
+                  return 4
+              if score >= 7.0:
+                  return 3
+              if score >= 4.0:
+                  return 2
+              return 1
+
+          def fetch_osv(vuln_id: str) -> dict | None:
+              url = "https://api.osv.dev/v1/vulns/" + urllib.parse.quote(vuln_id, safe="")
+              request = urllib.request.Request(url, headers={"User-Agent": "discord-bot-ci"})
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      body = response.read()
+              except urllib.error.HTTPError as exc:
+                  if exc.code == 404:
+                      return None
+                  raise
+              return json.loads(body)
+
+          def classify(document: dict) -> tuple[int, str]:
+              rank = 0
+              detail = "unscored"
+              specific = document.get("database_specific") or {}
+              label = specific.get("severity")
+              if isinstance(label, str) and label.upper() in RANKS:
+                  rank = RANKS[label.upper()]
+                  detail = label.upper()
+              for item in document.get("severity") or []:
+                  score_text = str(item.get("score") or "")
+                  score = cvss_v3_score(score_text)
+                  if score is None:
+                      continue
+                  scored = rank_from_score(score)
+                  if scored > rank:
+                      rank = scored
+                      detail = f"CVSS v3 {score}"
+              return rank, detail
+
+          report = json.loads(open(sys.argv[1], encoding="utf-8").read())
+          blocking: list[str] = []
+          noted: list[str] = []
+          cache: dict[str, dict | None] = {}
+          for dependency in report.get("dependencies") or []:
+              for vuln in dependency.get("vulns") or []:
+                  ids = [vuln.get("id")] + list(vuln.get("aliases") or [])
+                  ids = [item for item in ids if item]
+                  best = 0
+                  detail = "unscored"
+                  looked_up = False
+                  for vuln_id in ids:
+                      if vuln_id not in cache:
+                          cache[vuln_id] = fetch_osv(vuln_id)
+                      document = cache[vuln_id]
+                      if document is None:
+                          continue
+                      looked_up = True
+                      rank, found = classify(document)
+                      if rank > best:
+                          best = rank
+                          detail = found
+                  name = dependency.get("name") or "unknown"
+                  version = dependency.get("version") or "unknown"
+                  shown = vuln.get("id") or ",".join(ids)
+                  line = f"{name} {version} {shown} {detail}"
+                  if best >= 3 or not looked_up:
+                      blocking.append(line)
+                  else:
+                      noted.append(line)
+          for line in noted:
+              print(f"below high: {line}")
+          if blocking:
+              print("high or critical vulnerabilities, or advisories with no severity:", file=sys.stderr)
+              for line in blocking:
+                  print(line, file=sys.stderr)
+              sys.exit(1)
+          print("No high or critical vulnerabilities.")
+          PY
