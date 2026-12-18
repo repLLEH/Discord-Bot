@@ -61,8 +61,8 @@ pytest
 mypy
 ```
 
-Проверки CI — workflow `.github/workflows/ci.yml`: Python 3.12, `pytest`, `mypy`.
+Проверки CI — workflow `.github/workflows/ci.yml`: Python 3.12, `pytest`, `mypy`. Выкладка на VPS описана в [deploy.md](deploy.md).
 
-Процесс один. Остановка — сигнал терминала; `EbilBot.close` закрывает HTTP-сессию, `cog_unload` отменяет цикл Twitch. Отдельный systemd-unit в репозиторий не кладётся: достаточно `WorkingDirectory` на каталог бота и `ExecStart` на `python -m ebilbot` с `EnvironmentFile` на `.env`, который лежит вне git.
+Процесс один. Остановка — сигнал терминала; `EbilBot.close` закрывает HTTP-сессию, `cog_unload` отменяет цикл Twitch. На VPS тот же процесс запускает `deploy/ebilbot.service`: `WorkingDirectory` — каталог бота, `ExecStart` — `python -m ebilbot`, `EnvironmentFile` — `.env` на сервере, вне git.
 
 Каталог `data/` должен быть доступен на запись тому пользователю, под которым запущен процесс. Файл можно удалить: бот начнёт с пустых подписок и разрешённых «всех каналов».

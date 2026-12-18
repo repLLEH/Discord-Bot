@@ -56,7 +56,7 @@ python -m ebilbot
 
 Остановка — обычный сигнал терминала: процесс закрывает HTTP-сессию и цикл Twitch.
 
-Процесс один. Отдельный systemd-unit в репозиторий не кладётся. Для службы достаточно `WorkingDirectory` на каталог бота, `ExecStart` на `python -m ebilbot` и `EnvironmentFile` на `.env`, который лежит вне git.
+Процесс один. На VPS его держит systemd: unit `deploy/ebilbot.service`, каталог `/opt/ebilbot`, команда `python -m ebilbot`, файл `.env` только на сервере. После успешных проверок код туда отправляет `.github/workflows/deploy.yml`. Подготовка сервера и секреты SSH — в [docs/deploy.md](docs/deploy.md).
 
 Каталог `data/` должен быть доступен на запись пользователю, под которым запущен процесс. Файл можно удалить: бот начнёт с пустых подписок и разрешённых «всех каналов».
 
@@ -122,5 +122,6 @@ mypy
 
 - [docs/architecture.md](docs/architecture.md) — слои, реестр feature, поток сообщения
 - [docs/adding-a-feature.md](docs/adding-a-feature.md) — новый файл в `ebilbot/features/` и декоратор `@registry.feature`
+- [docs/deploy.md](docs/deploy.md) — VPS, systemd и секреты выкладки
 
 Остальное собрано в [docs/README.md](docs/README.md): инвентарь референса, окружение и соглашения.

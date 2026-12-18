@@ -8,6 +8,7 @@
 | [architecture.md](architecture.md) | Как устроен этот репозиторий |
 | [adding-a-feature.md](adding-a-feature.md) | Как добавить команду, не переписывая ядро |
 | [configuration.md](configuration.md) | Окружение, секреты, права Discord, запуск |
+| [deploy.md](deploy.md) | Выкладка на VPS: SSH, systemd, что не попадает в Actions |
 | [conventions.md](conventions.md) | Стиль, тесты, что нельзя коммитить |
 
 Запуск для человека, который просто поднимает бота, описан в корневом [README.md](../README.md).
