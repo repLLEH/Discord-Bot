@@ -1,0 +1,432 @@
+"""Guild event log with a per-type switch stored in the JSON state."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Sequence
+from typing import Any
+
+import discord
+from discord.ext import commands
+
+from ebilbot.domain.audit import (
+    EVENT_TYPES,
+    KNOWN_EVENT_KEYS,
+    clip,
+    collection_change_summary,
+    event_title,
+    guild_update_summary,
+    is_all_events_word,
+    member_update_summary,
+    message_edit_summary,
+    parse_channel_id,
+    place_update_summary,
+    resolve_event_key,
+    should_log,
+    voice_event_key,
+)
+from ebilbot.registry import Feature, registry
+
+logger = logging.getLogger(__name__)
+
+_DELETE_COLOR = 0xED4245
+_CREATE_COLOR = 0x57F287
+_UPDATE_COLOR = 0xFEE75C
+
+
+@registry.feature
+class AuditLogFeature(Feature):
+    title = "📜 Журнал сервера"
+    order = 75
+
+    @commands.group(
+        name="лог",
+        aliases=["log"],
+        invoke_without_command=True,
+        case_insensitive=True,
+        brief="подсказка по журналу сервера",
+    )
+    async def audit_group(self, ctx: commands.Context[Any]) -> None:
+        await ctx.reply(
+            "Используйте `!лог канал`, `!лог сброс`, `!лог включить`, `!лог выключить` или `!лог список`"
+        )
+
+    @audit_group.command(name="канал", aliases=["channel"], brief="назначить канал журнала (администраторы)")  # type: ignore[arg-type]
+    @commands.guild_only()
+    @commands.has_permissions(administrator=True)
+    async def audit_channel(self, ctx: commands.Context[Any], *, target: str | None = None) -> None:
+        assert ctx.guild is not None
+        if target is None:
+            channel_id = ctx.channel.id
+        else:
+            parsed = parse_channel_id(target)
+            if parsed is None:
+                await ctx.reply(
+                    "Укажите канал упоминанием или числовым id. Без аргумента берётся текущий канал"
+                )
+                return
+            channel_id = parsed
+        self.services.store.set_audit_channel(ctx.guild.id, channel_id)
+        await ctx.reply(f"✅ Журнал сервера будет писаться в <#{channel_id}>")
+
+    @audit_group.command(name="сброс", aliases=["reset"], brief="убрать канал журнала (администраторы)")  # type: ignore[arg-type]
+    @commands.guild_only()
+    @commands.has_permissions(administrator=True)
+    async def audit_reset(self, ctx: commands.Context[Any]) -> None:
+        assert ctx.guild is not None
+        self.services.store.set_audit_channel(ctx.guild.id, None)
+        await ctx.reply("✅ Канал журнала сброшен. События больше не пишутся, пока канал не назначат снова")
+
+    @audit_group.command(name="включить", aliases=["on"], brief="включить тип события (администраторы)")  # type: ignore[arg-type]
+    @commands.guild_only()
+    @commands.has_permissions(administrator=True)
+    async def audit_on(self, ctx: commands.Context[Any], *, event_name: str) -> None:
+        await self._toggle(ctx, event_name, enabled=True)
+
+    @audit_group.command(name="выключить", aliases=["off"], brief="выключить тип события (администраторы)")  # type: ignore[arg-type]
+    @commands.guild_only()
+    @commands.has_permissions(administrator=True)
+    async def audit_off(self, ctx: commands.Context[Any], *, event_name: str) -> None:
+        await self._toggle(ctx, event_name, enabled=False)
+
+    @audit_group.command(name="список", aliases=["list"], brief="показать канал журнала и типы событий")  # type: ignore[arg-type]
+    @commands.guild_only()
+    async def audit_list(self, ctx: commands.Context[Any]) -> None:
+        assert ctx.guild is not None
+        settings = self.services.store.audit_settings(ctx.guild.id)
+        if settings.channel_id is None:
+            channel_line = "Канал: не задан. Пока канал не задан, события не отправляются."
+        else:
+            channel_line = f"Канал: <#{settings.channel_id}>"
+        if not settings.enabled:
+            channel_line += "\nВсе типы выключены."
+        lines = [channel_line, ""]
+        for item in EVENT_TYPES:
+            mark = "вкл" if item.key in settings.enabled else "выкл"
+            lines.append(f"`{item.key}` — {item.title}: {mark}")
+        embed = discord.Embed(title="📜 Журнал сервера", description="\n".join(lines), color=0x5865F2)
+        await ctx.reply(embed=embed)
+
+    async def _toggle(self, ctx: commands.Context[Any], event_name: str, *, enabled: bool) -> None:
+        assert ctx.guild is not None
+        if is_all_events_word(event_name):
+            self.services.store.set_audit_events(ctx.guild.id, KNOWN_EVENT_KEYS if enabled else ())
+            text = "Включены все типы событий" if enabled else "Все типы событий выключены"
+        else:
+            key = resolve_event_key(event_name)
+            if key is None:
+                await ctx.reply("Неизвестный тип. Список типов: `!лог список`")
+                return
+            self.services.store.set_audit_event(ctx.guild.id, key, enabled)
+            verb = "включён" if enabled else "выключен"
+            text = f"Тип `{key}` ({event_title(key)}) {verb}"
+        if self.services.store.audit_settings(ctx.guild.id).channel_id is None:
+            text += ". Канал журнала ещё не задан: `!лог канал`"
+        await ctx.reply(text)
+
+    @commands.Cog.listener()
+    async def on_member_join(self, member: discord.Member) -> None:
+        await self._emit(member.guild.id, "member_join", _person(member))
+
+    @commands.Cog.listener()
+    async def on_member_remove(self, member: discord.Member) -> None:
+        await self._emit(member.guild.id, "member_leave", _person(member))
+
+    @commands.Cog.listener()
+    async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
+        summary = member_update_summary(
+            before.nick,
+            after.nick,
+            _role_names(before),
+            _role_names(after),
+        )
+        if summary is None:
+            return
+        await self._emit(after.guild.id, "member_update", f"{_person(after)}\n{summary}")
+
+    @commands.Cog.listener()
+    async def on_member_ban(self, guild: discord.Guild, user: discord.abc.User) -> None:
+        await self._emit(guild.id, "member_ban", _person(user))
+
+    @commands.Cog.listener()
+    async def on_member_unban(self, guild: discord.Guild, user: discord.abc.User) -> None:
+        await self._emit(guild.id, "member_unban", _person(user))
+
+    @commands.Cog.listener()
+    async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
+        if payload.guild_id is None:
+            return
+        cached = payload.cached_message
+        content = clip(cached.content) if cached is not None and cached.content else "—"
+        author = _person(cached.author) if cached is not None else "не в кэше"
+        text = f"Канал: <#{payload.channel_id}>\nАвтор: {author}\nТекст: {content}"
+        await self._emit(
+            payload.guild_id,
+            "message_delete",
+            text,
+            source_channel_ids=(payload.channel_id,),
+        )
+
+    @commands.Cog.listener()
+    async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent) -> None:
+        if payload.guild_id is None:
+            return
+        before = payload.cached_message.content if payload.cached_message is not None else None
+        raw_after = payload.data.get("content") if isinstance(payload.data, dict) else None
+        after = raw_after if isinstance(raw_after, str) else before
+        summary = message_edit_summary(before, after)
+        if summary is None:
+            return
+        author = _person(payload.cached_message.author) if payload.cached_message is not None else "не в кэше"
+        text = f"Канал: <#{payload.channel_id}>\nАвтор: {author}\n{summary}"
+        await self._emit(
+            payload.guild_id,
+            "message_edit",
+            text,
+            source_channel_ids=(payload.channel_id,),
+        )
+
+    @commands.Cog.listener()
+    async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent) -> None:
+        if payload.guild_id is None:
+            return
+        text = f"Канал: <#{payload.channel_id}>\nУдалено сообщений: {len(payload.message_ids)}"
+        await self._emit(
+            payload.guild_id,
+            "message_bulk_delete",
+            text,
+            source_channel_ids=(payload.channel_id,),
+        )
+
+    @commands.Cog.listener()
+    async def on_guild_channel_create(self, channel: discord.abc.GuildChannel) -> None:
+        await self._emit(channel.guild.id, "channel_create", _place(channel))
+
+    @commands.Cog.listener()
+    async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
+        await self._emit(
+            channel.guild.id,
+            "channel_delete",
+            _place(channel),
+            source_channel_ids=_related_channel_ids(channel),
+        )
+
+    @commands.Cog.listener()
+    async def on_guild_channel_update(
+        self,
+        before: discord.abc.GuildChannel,
+        after: discord.abc.GuildChannel,
+    ) -> None:
+        extra = _fields_changed(before, after, ("topic", "position", "nsfw", "slowmode_delay", "bitrate", "user_limit"))
+        summary = place_update_summary(before.name, after.name, extra)
+        await self._emit(
+            after.guild.id,
+            "channel_update",
+            f"{_place(after)}\n{summary}",
+            source_channel_ids=_related_channel_ids(after),
+        )
+
+    @commands.Cog.listener()
+    async def on_thread_create(self, thread: discord.Thread) -> None:
+        await self._emit(thread.guild.id, "thread_create", _place(thread), source_channel_ids=_related_channel_ids(thread))
+
+    @commands.Cog.listener()
+    async def on_thread_delete(self, thread: discord.Thread) -> None:
+        await self._emit(thread.guild.id, "thread_delete", _place(thread), source_channel_ids=_related_channel_ids(thread))
+
+    @commands.Cog.listener()
+    async def on_thread_update(self, before: discord.Thread, after: discord.Thread) -> None:
+        extra = _fields_changed(before, after, ("archived", "locked", "slowmode_delay"))
+        summary = place_update_summary(before.name, after.name, extra)
+        await self._emit(
+            after.guild.id,
+            "thread_update",
+            f"{_place(after)}\n{summary}",
+            source_channel_ids=_related_channel_ids(after),
+        )
+
+    @commands.Cog.listener()
+    async def on_guild_role_create(self, role: discord.Role) -> None:
+        await self._emit(role.guild.id, "role_create", _role_line(role))
+
+    @commands.Cog.listener()
+    async def on_guild_role_delete(self, role: discord.Role) -> None:
+        await self._emit(role.guild.id, "role_delete", _role_line(role))
+
+    @commands.Cog.listener()
+    async def on_guild_role_update(self, before: discord.Role, after: discord.Role) -> None:
+        extra = _fields_changed(before, after, ("colour", "hoist", "mentionable", "permissions"))
+        summary = place_update_summary(before.name, after.name, extra)
+        await self._emit(after.guild.id, "role_update", f"{_role_line(after)}\n{summary}")
+
+    @commands.Cog.listener()
+    async def on_voice_state_update(
+        self,
+        member: discord.Member,
+        before: discord.VoiceState,
+        after: discord.VoiceState,
+    ) -> None:
+        before_id = before.channel.id if before.channel is not None else None
+        after_id = after.channel.id if after.channel is not None else None
+        key = voice_event_key(before_id, after_id)
+        if key is None:
+            return
+        if key == "voice_join":
+            text = f"{_person(member)} зашёл в {_channel_name(after.channel)}"
+        elif key == "voice_leave":
+            text = f"{_person(member)} вышел из {_channel_name(before.channel)}"
+        else:
+            text = f"{_person(member)}: {_channel_name(before.channel)} → {_channel_name(after.channel)}"
+        await self._emit(member.guild.id, key, text)
+
+    @commands.Cog.listener()
+    async def on_guild_update(self, before: discord.Guild, after: discord.Guild) -> None:
+        summary = guild_update_summary(
+            before.name,
+            after.name,
+            icon_changed=before.icon != after.icon,
+            description_changed=before.description != after.description,
+        )
+        await self._emit(after.id, "guild_update", summary)
+
+    @commands.Cog.listener()
+    async def on_guild_emojis_update(
+        self,
+        guild: discord.Guild,
+        before: Sequence[discord.Emoji],
+        after: Sequence[discord.Emoji],
+    ) -> None:
+        summary = collection_change_summary(
+            [(item.id, item.name) for item in before],
+            [(item.id, item.name) for item in after],
+        )
+        if summary is None:
+            return
+        await self._emit(guild.id, "emoji_update", f"Эмодзи\n{summary}")
+
+    @commands.Cog.listener()
+    async def on_guild_stickers_update(
+        self,
+        guild: discord.Guild,
+        before: Sequence[discord.GuildSticker],
+        after: Sequence[discord.GuildSticker],
+    ) -> None:
+        summary = collection_change_summary(
+            [(item.id, item.name) for item in before],
+            [(item.id, item.name) for item in after],
+        )
+        if summary is None:
+            return
+        await self._emit(guild.id, "emoji_update", f"Стикеры\n{summary}")
+
+    @commands.Cog.listener()
+    async def on_invite_create(self, invite: discord.Invite) -> None:
+        await self._emit_invite(invite, "invite_create")
+
+    @commands.Cog.listener()
+    async def on_invite_delete(self, invite: discord.Invite) -> None:
+        await self._emit_invite(invite, "invite_delete")
+
+    async def _emit_invite(self, invite: discord.Invite, key: str) -> None:
+        guild = invite.guild
+        if guild is None:
+            return
+        channel = invite.channel
+        channel_id = getattr(channel, "id", None)
+        mention = getattr(channel, "mention", None)
+        if not isinstance(mention, str) and isinstance(channel_id, int):
+            mention = f"<#{channel_id}>"
+        source = (channel_id,) if isinstance(channel_id, int) else ()
+        await self._emit(guild.id, key, f"Код: `{invite.code}`\nКанал: {mention or '—'}", source_channel_ids=source)
+
+    async def _emit(
+        self,
+        guild_id: int | None,
+        key: str,
+        description: str,
+        *,
+        source_channel_ids: tuple[int, ...] = (),
+    ) -> None:
+        if guild_id is None:
+            return
+        settings = self.services.store.audit_settings(guild_id)
+        if settings.channel_id is None or not should_log(settings.enabled, key):
+            return
+        if settings.channel_id in source_channel_ids:
+            return
+        channel = self.bot.get_channel(settings.channel_id)
+        send = getattr(channel, "send", None)
+        if not callable(send):
+            logger.info("Audit channel %s is not sendable for guild %s", settings.channel_id, guild_id)
+            return
+        text = description.strip()
+        if len(text) > 4000:
+            text = text[:3999] + "…"
+        embed = discord.Embed(title=event_title(key), description=text, color=_color(key))
+        try:
+            await send(embed=embed)
+        except discord.HTTPException:
+            logger.warning("Audit log send failed guild=%s event=%s", guild_id, key, exc_info=True)
+
+
+def _color(key: str) -> int:
+    if key.endswith("_delete") or key in {"member_ban", "member_leave", "voice_leave"}:
+        return _DELETE_COLOR
+    if key.endswith("_create") or key in {"member_join", "member_unban", "voice_join"}:
+        return _CREATE_COLOR
+    return _UPDATE_COLOR
+
+
+def _person(user: object) -> str:
+    mention = getattr(user, "mention", None)
+    ident = getattr(user, "id", None)
+    name = str(user)
+    if isinstance(mention, str) and isinstance(ident, int):
+        return f"{mention} ({name}, `{ident}`)"
+    if isinstance(ident, int):
+        return f"{name} (`{ident}`)"
+    return name
+
+
+def _role_names(member: discord.Member) -> list[str]:
+    return [role.name for role in member.roles if role.name != "@everyone"]
+
+
+def _place(channel: object) -> str:
+    name = getattr(channel, "name", None) or "канал"
+    mention = getattr(channel, "mention", None)
+    ident = getattr(channel, "id", None)
+    if isinstance(mention, str):
+        return f"{mention} ({name})"
+    if isinstance(ident, int):
+        return f"<#{ident}> ({name})"
+    return str(name)
+
+
+def _role_line(role: discord.Role) -> str:
+    return f"{role.mention} ({role.name})"
+
+
+def _channel_name(channel: object | None) -> str:
+    if channel is None:
+        return "—"
+    name = getattr(channel, "name", None)
+    return str(name) if name else "—"
+
+
+def _related_channel_ids(channel: object) -> tuple[int, ...]:
+    found: list[int] = []
+    own_id = getattr(channel, "id", None)
+    if isinstance(own_id, int):
+        found.append(own_id)
+    parent_id = getattr(channel, "parent_id", None)
+    if isinstance(parent_id, int):
+        found.append(parent_id)
+    return tuple(found)
+
+
+def _fields_changed(before: object, after: object, fields: tuple[str, ...]) -> bool:
+    for field in fields:
+        if getattr(before, field, None) != getattr(after, field, None):
+            return True
+    return False

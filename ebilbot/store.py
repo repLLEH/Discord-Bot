@@ -1,13 +1,15 @@
-"""JSON persistence for per-guild channel allowlists and Twitch alerts."""
+"""JSON persistence for per-guild channel allowlists, Twitch alerts, and the audit log."""
 
 from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ebilbot.domain.audit import KNOWN_EVENT_KEYS
 from ebilbot.domain.twitch import default_twitch_message
 
 logger = logging.getLogger(__name__)
@@ -19,6 +21,14 @@ class TwitchSubscription:
     discord_channel_id: int
     message: str
     is_live: bool
+
+
+@dataclass(frozen=True)
+class AuditSettings:
+    """Per-guild audit log. Missing channel or an empty set means nothing is posted."""
+
+    channel_id: int | None
+    enabled: frozenset[str]
 
 
 class StateStore:
@@ -152,6 +162,49 @@ class StateStore:
         self.save()
         return True
 
+    def audit_settings(self, guild_id: int) -> AuditSettings:
+        raw = self._read(guild_id).get("audit")
+        if not isinstance(raw, dict):
+            return AuditSettings(None, frozenset())
+        channel = raw.get("channel_id")
+        channel_id = channel if isinstance(channel, int) and channel > 0 else None
+        enabled_raw = raw.get("enabled")
+        enabled: set[str] = set()
+        if isinstance(enabled_raw, list):
+            for item in enabled_raw:
+                if isinstance(item, str) and item in KNOWN_EVENT_KEYS:
+                    enabled.add(item)
+        return AuditSettings(channel_id, frozenset(enabled))
+
+    def set_audit_channel(self, guild_id: int, channel_id: int | None) -> None:
+        audit = self._audit_edit(guild_id)
+        if channel_id is None:
+            audit.pop("channel_id", None)
+        else:
+            audit["channel_id"] = channel_id
+        self._compact_audit(guild_id)
+        self.save()
+
+    def set_audit_event(self, guild_id: int, key: str, enabled: bool) -> None:
+        if key not in KNOWN_EVENT_KEYS:
+            return
+        current = set(self.audit_settings(guild_id).enabled)
+        if enabled:
+            current.add(key)
+        else:
+            current.discard(key)
+        self.set_audit_events(guild_id, current)
+
+    def set_audit_events(self, guild_id: int, keys: Collection[str]) -> None:
+        audit = self._audit_edit(guild_id)
+        cleaned = sorted(key for key in keys if key in KNOWN_EVENT_KEYS)
+        if cleaned:
+            audit["enabled"] = cleaned
+        else:
+            audit.pop("enabled", None)
+        self._compact_audit(guild_id)
+        self.save()
+
     def set_twitch_live(self, guild_id: int, channel_name: str, is_live: bool) -> None:
         record = self._twitch_record(guild_id, channel_name)
         if record is None:
@@ -178,9 +231,26 @@ class StateStore:
             self._guilds[key] = raw
         return raw
 
+    def _audit_edit(self, guild_id: int) -> dict[str, Any]:
+        guild = self._edit(guild_id)
+        audit = guild.get("audit")
+        if not isinstance(audit, dict):
+            audit = {}
+            guild["audit"] = audit
+        return audit
+
+    def _compact_audit(self, guild_id: int) -> None:
+        guild = self._edit(guild_id)
+        audit = guild.get("audit")
+        if not isinstance(audit, dict):
+            return
+        if not audit.get("channel_id") and not audit.get("enabled"):
+            guild.pop("audit", None)
+        self._drop_if_empty(guild_id)
+
     def _drop_if_empty(self, guild_id: int) -> None:
         guild = self._read(guild_id)
-        if not guild.get("allowed_channels") and not guild.get("twitch"):
+        if not guild.get("allowed_channels") and not guild.get("twitch") and not guild.get("audit"):
             self._guilds.pop(str(guild_id), None)
 
 

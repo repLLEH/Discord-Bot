@@ -28,7 +28,7 @@
 ## Discord
 
 1. Приложение на https://discord.com/developers/applications, бот, токен в `DISCORD_TOKEN`.
-2. Включить привилегированный intent **Message Content**. Без него префиксные команды не видят текст. В коде включены `Intents.default()` и `message_content`.
+2. Включить привилегированные intents **Message Content** и **Server Members**. Без первого префиксные команды не видят текст. Без второго не приходят вход, выход и обновление участника (`member_join`, `member_leave`, `member_update`). В коде включены `Intents.default()`, `message_content` и `members`. Бан и разбан идут через intent `moderation`, он уже входит в `default()`. Голос, каналы, роли, эмодзи и приглашения тоже приходят со стандартным набором.
 3. Пригласить бота на сервер с правами: View Channels, Send Messages, Embed Links, Read Message History, Add Reactions, Connect, Speak.
 
 Slash-команды не регистрируются. Пользователи пишут `!помощь`.

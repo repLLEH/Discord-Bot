@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 def _intents() -> discord.Intents:
     intents = discord.Intents.default()
     intents.message_content = True
+    # Join, leave, and nick/role updates. Also enable Server Members Intent in the portal.
+    intents.members = True
     return intents
 
 
