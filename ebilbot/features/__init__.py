@@ -20,7 +20,8 @@ def discover_features() -> None:
         return
     package = importlib.import_module("ebilbot.features")
     for module in pkgutil.iter_modules(package.__path__):
-        if module.name.startswith("_"):
+        if module.name.startswith("_") or not module.name.isidentifier():
             continue
-        importlib.import_module(f"ebilbot.features.{module.name}")
+        # Names come from pkgutil.iter_modules of this package, not from user input.
+        importlib.import_module(f"ebilbot.features.{module.name}")  # nosemgrep: python.lang.security.audit.non-literal-import.non-literal-import
     _DISCOVERED = True
