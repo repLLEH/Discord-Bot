@@ -30,7 +30,7 @@ ebilbot/bot.py           intents, prefix, on_message, on_command_error
 | `ebilbot/bot.py` | Клиент Discord, шлюз каналов, русские ответы на ошибки команд |
 | `ebilbot/registry.py` | Базовый класс `Feature` и `FeatureRegistry` |
 | `ebilbot/features/` | Команды. Один файл — одна область, не «ещё один god-file» |
-| `ebilbot/domain/` | Правила без сети и без Discord: кубик, прогноз, символы, каталог радио, разбор URL Twitch, фильтр журнала |
+| `ebilbot/domain/` | Правила без сети и без Discord: кубик, прогноз, символы, каталог радио, разбор URL Twitch, фильтр журнала, кнопки панели |
 | `ebilbot/integrations/` | Сетевые клиенты |
 | `ebilbot/store.py` | JSON `data/state.json`: allowlist каналов, подписки Twitch и настройки журнала (`audit`) |
 | `ebilbot/cache.py` | TTL-кэш котировок в памяти |

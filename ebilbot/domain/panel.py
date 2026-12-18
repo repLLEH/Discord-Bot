@@ -1,0 +1,427 @@
+"""Button-panel controls for settings that already live in the JSON state.
+
+Identifiers stay English. Russian strings are labels and notices shown in Discord.
+The functions here do not import discord.py, so tests can run them without a gateway.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass
+
+from ebilbot.domain.audit import EVENT_TYPES, KNOWN_EVENT_KEYS, clip, event_title, resolve_event_key
+from ebilbot.domain.twitch import default_twitch_message, extract_channel_name
+from ebilbot.store import StateStore
+
+SECTION_AUDIT = "audit"
+SECTION_CHANNELS = "channels"
+SECTION_TWITCH = "twitch"
+SECTIONS: frozenset[str] = frozenset({SECTION_AUDIT, SECTION_CHANNELS, SECTION_TWITCH})
+
+CONTROL_SECTION = "ebil:panel:section"
+CONTROL_AUDIT_CHANNEL = "ebil:audit:channel"
+CONTROL_AUDIT_RESET = "ebil:audit:reset"
+CONTROL_AUDIT_ALL_ON = "ebil:audit:all_on"
+CONTROL_AUDIT_ALL_OFF = "ebil:audit:all_off"
+CONTROL_AUDIT_TYPES = "ebil:audit:types"
+CONTROL_CHANNELS_ADD = "ebil:channels:add"
+CONTROL_CHANNELS_REMOVE = "ebil:channels:remove"
+CONTROL_CHANNELS_RESET = "ebil:channels:reset"
+CONTROL_TWITCH_DESTINATION = "ebil:twitch:destination"
+CONTROL_TWITCH_ADD = "ebil:twitch:add"
+CONTROL_TWITCH_REMOVE = "ebil:twitch:remove"
+CONTROL_TWITCH_MESSAGE = "ebil:twitch:message"
+
+PANEL_FOOTER = "Кнопки доступны администратору. Команды с ! продолжают работать. Панель слушает 15 минут."
+
+
+@dataclass(frozen=True)
+class PanelEffect:
+    ok: bool
+    notice: str
+
+
+@dataclass(frozen=True)
+class NamedChannel:
+    channel_id: int
+    name: str
+
+
+@dataclass(frozen=True)
+class TwitchRow:
+    name: str
+    discord_channel_id: int
+    message: str
+    is_live: bool
+
+
+@dataclass(frozen=True)
+class PanelSnapshot:
+    section: str
+    audit_channel_id: int | None
+    audit_enabled: frozenset[str]
+    allowed_channels: tuple[NamedChannel, ...]
+    twitch: tuple[TwitchRow, ...]
+    twitch_destination_id: int | None
+
+
+@dataclass(frozen=True)
+class OptionSpec:
+    value: str
+    label: str
+    default: bool = False
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class ControlSpec:
+    kind: str
+    custom_id: str
+    label: str
+    row: int
+    style: str = "secondary"
+    options: tuple[OptionSpec, ...] = ()
+    min_values: int = 1
+    max_values: int = 1
+
+
+@dataclass(frozen=True)
+class PanelText:
+    title: str
+    description: str
+    footer: str = PANEL_FOOTER
+
+
+def panel_allowed(is_administrator: bool) -> bool:
+    """Same gate as the admin prefix commands: administrator only."""
+    return is_administrator
+
+
+def panel_interaction_allowed(*, is_administrator: bool, guild_id: int | None, panel_guild_id: int) -> bool:
+    return guild_id == panel_guild_id and panel_allowed(is_administrator)
+
+
+def normalize_section(raw: str) -> str:
+    text = raw.strip().casefold()
+    if text in {SECTION_CHANNELS, "каналы", "канал"}:
+        return SECTION_CHANNELS
+    if text in {SECTION_TWITCH, "твич"}:
+        return SECTION_TWITCH
+    if text in {SECTION_AUDIT, "журнал", "лог"}:
+        return SECTION_AUDIT
+    return SECTION_AUDIT
+
+
+def take_snapshot(
+    store: StateStore,
+    guild_id: int,
+    section: str,
+    twitch_destination_id: int | None,
+    channel_names: Mapping[int, str] | None = None,
+) -> PanelSnapshot:
+    names = channel_names or {}
+    audit = store.audit_settings(guild_id)
+    allowed = tuple(
+        NamedChannel(channel_id, _channel_label(channel_id, names))
+        for channel_id in store.allowed_channels(guild_id)
+    )
+    twitch = tuple(
+        TwitchRow(
+            name=item.channel_name,
+            discord_channel_id=item.discord_channel_id,
+            message=item.message,
+            is_live=item.is_live,
+        )
+        for item in store.twitch_subscriptions(guild_id)
+    )
+    destination = twitch_destination_id if twitch_destination_id is not None and twitch_destination_id > 0 else None
+    return PanelSnapshot(
+        section=normalize_section(section),
+        audit_channel_id=audit.channel_id,
+        audit_enabled=audit.enabled,
+        allowed_channels=allowed,
+        twitch=twitch,
+        twitch_destination_id=destination,
+    )
+
+
+def controls_for(snapshot: PanelSnapshot) -> tuple[ControlSpec, ...]:
+    section = snapshot.section
+    items = [_section_spec(section)]
+    if section == SECTION_CHANNELS:
+        items.extend(_channel_controls(snapshot))
+    elif section == SECTION_TWITCH:
+        items.extend(_twitch_controls(snapshot))
+    else:
+        items.extend(_audit_controls(snapshot))
+    return tuple(items)
+
+
+def render_panel(snapshot: PanelSnapshot, *, notice: str | None = None) -> PanelText:
+    lines: list[str] = []
+    if notice:
+        lines.append(notice)
+        lines.append("")
+    if snapshot.section == SECTION_CHANNELS:
+        title = "⚙️ Каналы бота"
+        lines.extend(_channel_lines(snapshot))
+    elif snapshot.section == SECTION_TWITCH:
+        title = "🔴 Twitch"
+        lines.extend(_twitch_lines(snapshot))
+    else:
+        title = "📜 Журнал сервера"
+        lines.extend(_audit_lines(snapshot))
+    description = "\n".join(lines).strip()
+    if len(description) > 4000:
+        description = description[:3999] + "…"
+    return PanelText(title, description)
+
+
+def apply_control(
+    store: StateStore,
+    guild_id: int,
+    custom_id: str,
+    values: Collection[str] = (),
+) -> PanelEffect:
+    """Apply one panel control. Unknown ids and bad values leave the store unchanged."""
+    if custom_id == CONTROL_AUDIT_CHANNEL:
+        channel_id = _first_id(values)
+        if channel_id is None:
+            return PanelEffect(False, "Некорректный канал журнала.")
+        store.set_audit_channel(guild_id, channel_id)
+        return PanelEffect(True, f"Канал журнала: <#{channel_id}>.")
+    if custom_id == CONTROL_AUDIT_RESET:
+        store.set_audit_channel(guild_id, None)
+        return PanelEffect(True, "Канал журнала сброшен. Включённые типы сохранены.")
+    if custom_id == CONTROL_AUDIT_ALL_ON:
+        store.set_audit_events(guild_id, KNOWN_EVENT_KEYS)
+        return PanelEffect(True, "Включены все типы событий.")
+    if custom_id == CONTROL_AUDIT_ALL_OFF:
+        store.set_audit_events(guild_id, ())
+        return PanelEffect(True, "Все типы событий выключены.")
+    if custom_id == CONTROL_AUDIT_TYPES:
+        keys = audit_keys_from_selection(values)
+        store.set_audit_events(guild_id, keys)
+        return PanelEffect(True, f"Включено типов: {len(keys)}.")
+    if custom_id == CONTROL_CHANNELS_ADD:
+        channel_id = _first_id(values)
+        if channel_id is None:
+            return PanelEffect(False, "Некорректный канал.")
+        if store.add_channel(guild_id, channel_id):
+            return PanelEffect(True, f"Канал <#{channel_id}> добавлен в список разрешённых.")
+        return PanelEffect(False, f"Канал <#{channel_id}> уже в списке.")
+    if custom_id == CONTROL_CHANNELS_REMOVE:
+        channel_id = _first_id(values)
+        if channel_id is None:
+            return PanelEffect(False, "Некорректный канал.")
+        if store.remove_channel(guild_id, channel_id):
+            return PanelEffect(True, f"Канал <#{channel_id}> убран из списка.")
+        return PanelEffect(False, f"Канал <#{channel_id}> не найден в списке.")
+    if custom_id == CONTROL_CHANNELS_RESET:
+        store.reset_channels(guild_id)
+        return PanelEffect(True, "Список каналов сброшен. Бот снова отвечает везде.")
+    if custom_id == CONTROL_TWITCH_REMOVE:
+        name = extract_channel_name(next(iter(values), ""))
+        if not name:
+            return PanelEffect(False, "Не удалось определить имя канала.")
+        if store.remove_twitch(guild_id, name):
+            return PanelEffect(True, f"Канал '{name}' удалён из мониторинга.")
+        return PanelEffect(False, f"Канал '{name}' не найден в списке мониторинга.")
+    return PanelEffect(False, "Неизвестная кнопка.")
+
+
+def audit_keys_from_selection(selected: Collection[str]) -> list[str]:
+    """Canonical event keys from a multi-select. Aliases count, unknown values do not."""
+    found: set[str] = set()
+    for item in selected:
+        key = resolve_event_key(str(item))
+        if key is not None:
+            found.add(key)
+    return sorted(found)
+
+
+def twitch_add_blockers(raw_name: str, discord_channel_id: int | None) -> str | None:
+    """Local reasons to refuse a new Twitch watch before any HTTP call."""
+    if not extract_channel_name(raw_name):
+        return "Не удалось определить имя канала."
+    if discord_channel_id is None or discord_channel_id <= 0:
+        return "Сначала выберите канал Discord, куда писать уведомление."
+    return None
+
+
+def apply_twitch_add(
+    store: StateStore,
+    guild_id: int,
+    raw_name: str,
+    discord_channel_id: int,
+    message: str,
+    *,
+    is_live: bool,
+) -> PanelEffect:
+    blocked = twitch_add_blockers(raw_name, discord_channel_id)
+    if blocked is not None:
+        return PanelEffect(False, blocked)
+    name = extract_channel_name(raw_name)
+    text = message.strip() or default_twitch_message(name)
+    store.add_twitch(
+        guild_id,
+        name,
+        discord_channel_id=discord_channel_id,
+        message=text,
+        is_live=is_live,
+    )
+    return PanelEffect(True, f"Канал '{name}' добавлен. Уведомления пойдут в <#{discord_channel_id}>.")
+
+
+def apply_twitch_message(store: StateStore, guild_id: int, raw_name: str, message: str) -> PanelEffect:
+    name = extract_channel_name(raw_name)
+    text = message.strip()
+    if not name:
+        return PanelEffect(False, "Не удалось определить имя канала.")
+    if not text:
+        return PanelEffect(False, "Сообщение не может быть пустым.")
+    if store.set_twitch_message(guild_id, name, text):
+        return PanelEffect(True, f"Сообщение для канала '{name}' обновлено.")
+    return PanelEffect(
+        False,
+        f"Канал '{name}' не найден в списке мониторинга. Сначала добавьте его.",
+    )
+
+
+def _section_spec(section: str) -> ControlSpec:
+    options = (
+        OptionSpec(SECTION_AUDIT, "Журнал", default=section == SECTION_AUDIT, description="Канал и типы событий"),
+        OptionSpec(SECTION_CHANNELS, "Каналы", default=section == SECTION_CHANNELS, description="Где бот отвечает"),
+        OptionSpec(SECTION_TWITCH, "Twitch", default=section == SECTION_TWITCH, description="Уведомления о стримах"),
+    )
+    return ControlSpec("select", CONTROL_SECTION, "Раздел", 0, options=options, min_values=1, max_values=1)
+
+
+def _audit_controls(snapshot: PanelSnapshot) -> list[ControlSpec]:
+    type_options = tuple(
+        OptionSpec(
+            item.key,
+            _fit(item.title, 100),
+            default=item.key in snapshot.audit_enabled,
+            description=item.key,
+        )
+        for item in EVENT_TYPES[:25]
+    )
+    return [
+        ControlSpec("channel", CONTROL_AUDIT_CHANNEL, "Канал журнала", 1),
+        ControlSpec("button", CONTROL_AUDIT_RESET, "Сбросить канал", 2, style="danger"),
+        ControlSpec("button", CONTROL_AUDIT_ALL_ON, "Включить все", 2, style="primary"),
+        ControlSpec("button", CONTROL_AUDIT_ALL_OFF, "Выключить все", 2, style="secondary"),
+        ControlSpec(
+            "select",
+            CONTROL_AUDIT_TYPES,
+            "Типы событий",
+            3,
+            options=type_options,
+            min_values=0,
+            max_values=max(1, len(type_options)),
+        ),
+    ]
+
+
+def _channel_controls(snapshot: PanelSnapshot) -> list[ControlSpec]:
+    items = [
+        ControlSpec("channel", CONTROL_CHANNELS_ADD, "Добавить канал", 1),
+        ControlSpec("button", CONTROL_CHANNELS_RESET, "Сбросить список", 2, style="danger"),
+    ]
+    if snapshot.allowed_channels:
+        options = tuple(
+            OptionSpec(str(item.channel_id), _fit(item.name, 100), description=str(item.channel_id))
+            for item in snapshot.allowed_channels[:25]
+        )
+        items.append(
+            ControlSpec(
+                "select",
+                CONTROL_CHANNELS_REMOVE,
+                "Убрать канал",
+                3,
+                options=options,
+                max_values=1,
+            )
+        )
+    return items
+
+
+def _twitch_controls(snapshot: PanelSnapshot) -> list[ControlSpec]:
+    items = [
+        ControlSpec("channel", CONTROL_TWITCH_DESTINATION, "Канал для уведомлений", 1),
+        ControlSpec("button", CONTROL_TWITCH_ADD, "Добавить подписку", 2, style="primary"),
+    ]
+    if not snapshot.twitch:
+        return items
+    remove_options = tuple(OptionSpec(item.name, _fit(item.name, 100)) for item in snapshot.twitch[:25])
+    message_options = tuple(
+        OptionSpec(item.name, _fit(item.name, 100), description=_fit(item.message, 100)) for item in snapshot.twitch[:25]
+    )
+    items.append(ControlSpec("select", CONTROL_TWITCH_REMOVE, "Удалить подписку", 3, options=remove_options))
+    items.append(ControlSpec("select", CONTROL_TWITCH_MESSAGE, "Изменить сообщение", 4, options=message_options))
+    return items
+
+
+def _audit_lines(snapshot: PanelSnapshot) -> list[str]:
+    if snapshot.audit_channel_id is None:
+        channel = "Канал: не задан. Пока канал не задан, события не отправляются."
+    else:
+        channel = f"Канал: <#{snapshot.audit_channel_id}>"
+    lines = [
+        channel,
+        f"Включено типов: {len(snapshot.audit_enabled)} из {len(EVENT_TYPES)}.",
+        "В меню «Типы событий» отмеченные пункты включены.",
+        "",
+    ]
+    for item in EVENT_TYPES:
+        mark = "вкл" if item.key in snapshot.audit_enabled else "выкл"
+        lines.append(f"`{item.key}` — {event_title(item.key)}: {mark}")
+    return lines
+
+
+def _channel_lines(snapshot: PanelSnapshot) -> list[str]:
+    if not snapshot.allowed_channels:
+        return ["Список пуст: бот отвечает во всех каналах."]
+    lines = ["Бот отвечает только в этих каналах:", ""]
+    for item in snapshot.allowed_channels:
+        lines.append(f"<#{item.channel_id}> — {item.name}")
+    return lines
+
+
+def _twitch_lines(snapshot: PanelSnapshot) -> list[str]:
+    if snapshot.twitch_destination_id is None:
+        lines = ["Для новой подписки сначала выберите канал Discord."]
+    else:
+        lines = [f"Новая подписка будет писать в <#{snapshot.twitch_destination_id}>."]
+    if not snapshot.twitch:
+        lines.append("Нет отслеживаемых каналов.")
+        return lines
+    lines.append("")
+    for item in snapshot.twitch:
+        status = "в эфире" if item.is_live else "не в эфире"
+        lines.append(
+            f"`{item.name}` — {status}, уведомление в <#{item.discord_channel_id}>\nСообщение: {clip(item.message, 120)}"
+        )
+    return lines
+
+
+def _channel_label(channel_id: int, names: Mapping[int, str]) -> str:
+    name = names.get(channel_id, "")
+    if name.strip():
+        return name.strip()
+    return f"id {channel_id}"
+
+
+def _first_id(values: Collection[str]) -> int | None:
+    for item in values:
+        text = str(item).strip()
+        if text.isdigit() and int(text) > 0:
+            return int(text)
+    return None
+
+
+def _fit(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1] + "…"
