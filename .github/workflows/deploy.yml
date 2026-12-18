@@ -60,6 +60,14 @@ jobs:
           pytest
           mypy
 
+      - name: Install requests
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: python3 -m pip install --disable-pip-version-check "requests==2.34.2"
+
       - name: Wait until push checks succeed
         if: github.event_name == 'push'
         shell: bash

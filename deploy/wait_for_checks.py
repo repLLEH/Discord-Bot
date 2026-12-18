@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
-import urllib.error
-import urllib.request
+import urllib.parse
+
+import requests
 
 NEEDED = ("CI", "Python", "Security")
 ACCEPTED_EVENTS = {"push", "workflow_dispatch"}
+_API_HOST = "api.github.com"
+_REPOSITORY = re.compile(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
+_SHA = re.compile(r"\A[0-9a-fA-F]{40}\Z")
 
 
 def classify(
@@ -53,24 +58,50 @@ def classify(
     return "ok", []
 
 
+def actions_runs_request(repository: str, sha: str, page: int) -> tuple[str, str]:
+    """Return the GitHub API host and path for one page of workflow runs.
+
+    The host is a constant. ``repository`` and ``sha`` are checked before they
+    are placed in the path, so the request cannot switch to ``file://`` or
+    another host.
+    """
+
+    if page < 1 or page > 5:
+        raise ValueError("page is out of range")
+    if _REPOSITORY.fullmatch(repository) is None or _SHA.fullmatch(sha) is None:
+        raise ValueError("GITHUB_REPOSITORY or GITHUB_SHA is not safe to put in a URL")
+    owner, name = repository.split("/", 1)
+    path = "/repos/{owner}/{name}/actions/runs".format(
+        owner=urllib.parse.quote(owner, safe=""),
+        name=urllib.parse.quote(name, safe=""),
+    )
+    query = urllib.parse.urlencode(
+        [("head_sha", sha), ("per_page", "100"), ("page", str(page))]
+    )
+    return _API_HOST, f"{path}?{query}"
+
+
 def _fetch_runs(repository: str, sha: str, token: str) -> list[dict[str, object]]:
     runs: list[dict[str, object]] = []
     for page in range(1, 6):
-        url = (
-            f"https://api.github.com/repos/{repository}/actions/runs"
-            f"?head_sha={sha}&per_page=100&page={page}"
-        )
-        request = urllib.request.Request(
-            url,
+        host, target = actions_runs_request(repository, sha, page)
+        if host != _API_HOST or not target.startswith("/repos/"):
+            raise ValueError("refusing to call a URL outside the GitHub API")
+        response = requests.get(
+            "https://api.github.com" + target,
             headers={
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/vnd.github+json",
                 "User-Agent": "ebilbot-deploy",
                 "X-GitHub-Api-Version": "2022-11-28",
             },
+            timeout=30,
+            allow_redirects=False,
         )
-        with urllib.request.urlopen(request, timeout=30) as response:
-            payload = json.load(response)
+        if response.status_code != 200:
+            print(f"GitHub Actions API returned HTTP {response.status_code}.", file=sys.stderr)
+            raise SystemExit(1)
+        payload = response.json()
         batch = payload.get("workflow_runs", [])
         if not isinstance(batch, list):
             raise RuntimeError("GitHub Actions API returned an unexpected payload")
@@ -93,8 +124,11 @@ def main() -> None:
     while True:
         try:
             runs = _fetch_runs(repository, sha, token)
-        except urllib.error.HTTPError as exc:
-            print(f"GitHub Actions API returned HTTP {exc.code}.", file=sys.stderr)
+        except (requests.RequestException, json.JSONDecodeError, ValueError) as exc:
+            print(
+                f"GitHub Actions API request failed: {exc.__class__.__name__}.",
+                file=sys.stderr,
+            )
             raise SystemExit(1) from exc
         decision, names = classify(runs)
         if decision == "ok":

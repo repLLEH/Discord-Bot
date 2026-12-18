@@ -73,6 +73,30 @@ def test_classify_waits_fails_and_ignores_pull_requests() -> None:
     assert classify(runs) == ("ok", [])
 
 
+def test_actions_runs_request_stays_on_the_github_api() -> None:
+    from deploy.wait_for_checks import actions_runs_request
+
+    host, target = actions_runs_request("repLLEH/Discord-Bot", "a" * 40, 2)
+    assert host == "api.github.com"
+    assert target.startswith("/repos/repLLEH/Discord-Bot/actions/runs?")
+    assert "head_sha=" + ("a" * 40) in target
+    assert "page=2" in target
+    assert "://" not in target
+
+
+def test_actions_runs_request_rejects_a_rewritten_url() -> None:
+    from deploy.wait_for_checks import actions_runs_request
+
+    with pytest.raises(ValueError):
+        actions_runs_request("file://etc/passwd", "a" * 40, 1)
+    with pytest.raises(ValueError):
+        actions_runs_request("repLLEH/../Discord-Bot", "a" * 40, 1)
+    with pytest.raises(ValueError):
+        actions_runs_request("repLLEH/Discord-Bot", "not-a-sha", 1)
+    with pytest.raises(ValueError):
+        actions_runs_request("repLLEH/Discord-Bot", "a" * 40, 0)
+
+
 def test_newer_success_replaces_an_older_failure() -> None:
     from deploy.wait_for_checks import classify
 
