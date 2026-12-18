@@ -9,8 +9,6 @@ import sys
 import time
 import urllib.parse
 
-import requests
-
 NEEDED = ("CI", "Python", "Security")
 ACCEPTED_EVENTS = {"push", "workflow_dispatch"}
 _API_HOST = "api.github.com"
@@ -82,22 +80,29 @@ def actions_runs_request(repository: str, sha: str, page: int) -> tuple[str, str
 
 
 def _fetch_runs(repository: str, sha: str, token: str) -> list[dict[str, object]]:
+    # Imported here so pytest can load the classifier without this package.
+    # The deploy workflow installs requests==2.34.2 before it runs this script.
+    import requests
+
     runs: list[dict[str, object]] = []
     for page in range(1, 6):
         host, target = actions_runs_request(repository, sha, page)
         if host != _API_HOST or not target.startswith("/repos/"):
             raise ValueError("refusing to call a URL outside the GitHub API")
-        response = requests.get(
-            "https://api.github.com" + target,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Accept": "application/vnd.github+json",
-                "User-Agent": "ebilbot-deploy",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-            timeout=30,
-            allow_redirects=False,
-        )
+        try:
+            response = requests.get(
+                "https://api.github.com" + target,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/vnd.github+json",
+                    "User-Agent": "ebilbot-deploy",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+                timeout=30,
+                allow_redirects=False,
+            )
+        except requests.RequestException as exc:
+            raise OSError("GitHub Actions request failed") from exc
         if response.status_code != 200:
             print(f"GitHub Actions API returned HTTP {response.status_code}.", file=sys.stderr)
             raise SystemExit(1)
@@ -124,7 +129,7 @@ def main() -> None:
     while True:
         try:
             runs = _fetch_runs(repository, sha, token)
-        except (requests.RequestException, json.JSONDecodeError, ValueError) as exc:
+        except (OSError, json.JSONDecodeError, ValueError, RuntimeError) as exc:
             print(
                 f"GitHub Actions API request failed: {exc.__class__.__name__}.",
                 file=sys.stderr,
