@@ -56,7 +56,14 @@ python -m ebilbot
 
 Остановка — обычный сигнал терминала: процесс закрывает HTTP-сессию и цикл Twitch.
 
-Процесс один. Отдельный systemd-unit в репозиторий не кладётся. Для службы достаточно `WorkingDirectory` на каталог бота, `ExecStart` на `python -m ebilbot` и `EnvironmentFile` на `.env`, который лежит вне git.
+Процесс один. Unit лежит в `deploy/ebilbot.service`. В нём пример пользователя `ebilbot` и пути-заглушки: `WorkingDirectory` — каталог checkout, `ExecStart` — `python` из `.venv` с `-m ebilbot`, `EnvironmentFile` — файл `.env` вне git. Их заменяют на свои до установки. Пользователь из `User=` должен иметь право записи в `data/`.
+
+```bash
+cp deploy/ebilbot.service /etc/systemd/system/ebilbot.service
+systemctl daemon-reload
+systemctl enable ebilbot
+systemctl start ebilbot
+```
 
 Каталог `data/` должен быть доступен на запись пользователю, под которым запущен процесс. Файл можно удалить: бот начнёт с пустых подписок и разрешённых «всех каналов».
 
