@@ -1,0 +1,17 @@
+[Unit]
+Description=Ebilvil Discord bot
+
+[Service]
+# Один процесс. Перед systemctl enable замените пользователя и пути.
+# Пользователь User= должен иметь право записи в data/ внутри WorkingDirectory
+# (файл состояния по умолчанию data/state.json).
+Type=simple
+User=ebilbot
+WorkingDirectory=/path/to/Discord-Bot
+ExecStart=/path/to/Discord-Bot/.venv/bin/python -m ebilbot
+# Файл .env вне git. Секреты в репозиторий не кладутся.
+EnvironmentFile=/path/to/.env
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
