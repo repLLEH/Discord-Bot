@@ -61,8 +61,8 @@ pytest
 mypy
 ```
 
-Проверки CI — workflow `.github/workflows/ci.yml`: Python 3.12, `pytest`, `mypy`.
+Проверки CI — workflow `.github/workflows/ci.yml`: Python 3.12, `pytest`, `mypy`. Выкладка на VPS описана в [deploy.md](deploy.md).
 
-Процесс один. Остановка — сигнал терминала; `EbilBot.close` закрывает HTTP-сессию, `cog_unload` отменяет цикл Twitch. Unit — `deploy/ebilbot.service`: `WorkingDirectory` на каталог бота, `ExecStart` на `python` из `.venv` с `-m ebilbot`, `EnvironmentFile` на `.env` вне git, stdout и stderr в журнал. Установка — в README: копирование в `/etc/systemd/system`, `daemon-reload`, `enable`, `start`. Журнал: `journalctl -u ebilbot -e`. Сброс лимита перезапусков: `systemctl reset-failed ebilbot`.
+Процесс один. Остановка — сигнал терминала; `EbilBot.close` закрывает HTTP-сессию, `cog_unload` отменяет цикл Twitch. Unit — `deploy/ebilbot.service`: `WorkingDirectory` на каталог бота, `ExecStart` на `python` из `.venv` с `-m ebilbot`, `EnvironmentFile` на `.env` вне git, stdout и stderr в журнал. Ручная установка описана в README: сначала заменить заглушки `@APP_USER@`, `@APP_GROUP@` и `@APP_DIR@`, затем копирование в `/etc/systemd/system`, `daemon-reload`, `enable`, `start`. Выкладка на VPS подставляет те же заглушки сама. Журнал: `journalctl -u ebilbot -e`. Сброс лимита перезапусков: `systemctl reset-failed ebilbot`.
 
 Каталог `data/` должен быть доступен на запись тому пользователю, под которым запущен процесс. Файл можно удалить: бот начнёт с пустых подписок и разрешённых «всех каналов».

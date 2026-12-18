@@ -1,0 +1,88 @@
+# Выкладка на VPS
+
+После push в `main` workflow [Deploy](../.github/workflows/deploy.yml) ждёт, пока `CI`, `Python` и `Security` для этого коммита завершатся успешно, и только потом обновляет бота на VPS. Pull request этот workflow не запускает, поэтому ключ SSH из секретов туда не попадает.
+
+Токен Discord и ключи API в Actions не передаются. Они лежат в `/opt/ebilbot/.env` на сервере. Каталог `data/` workflow не перезаписывает: там `state.json` с журналом, каналами и подписками Twitch.
+
+Ручной запуск (`workflow_dispatch`) тоже идёт только с `main`. Он заново выполняет `pytest` и `mypy`, затем выкладывает код. Секретный скан и SAST при ручном запуске не повторяются: их по-прежнему делает workflow `Security`.
+
+## Что нужно на сервере один раз
+
+Команды ниже рассчитаны на Ubuntu. Пользователь выкладки — `ebilbot`, каталог — `/opt/ebilbot`. Другой пользователь или каталог (`/opt/...` или `/srv/...`) потребуют тех же путей в sudoers и в секрете `VPS_APP_DIR`.
+
+```bash
+sudo apt-get update
+sudo apt-get install -y python3 python3-venv python3-pip ffmpeg sudo rsync openssh-server
+sudo useradd --create-home --shell /bin/bash ebilbot
+sudo mkdir -p /opt/ebilbot
+sudo chown ebilbot:ebilbot /opt/ebilbot
+```
+
+Нужен Python 3.11 или новее. `ffmpeg` нужен радио и голосу. Вход по паролю для этой учётной записи лучше выключить (`PasswordAuthentication no` в sshd): workflow ходит только по ключу.
+
+Файл окружения создаётся на сервере, не в git и не в секретах Actions. Скопируйте `.env.example` из своего клона в `/opt/ebilbot/.env`, заполните его и оставьте режим `600`. Если примера на сервере ещё нет, первый прогон скопирует код, не найдёт `.env` и остановится до `systemctl`. После этого на сервере уже лежит `.env.example`:
+
+```bash
+sudo -u ebilbot cp /opt/ebilbot/.env.example /opt/ebilbot/.env
+sudo chmod 600 /opt/ebilbot/.env
+```
+
+`DISCORD_TOKEN` обязателен. `DATA_PATH` оставьте `data/state.json`: служба может писать только в `/opt/ebilbot/data`. Повторите workflow Deploy, когда файл заполнен.
+
+Отдельный ключ для Actions, на своей машине:
+
+```bash
+ssh-keygen -t ed25519 -f ebilbot_deploy -N ""
+```
+
+Публичную часть (`ebilbot_deploy.pub`) положите в `/home/ebilbot/.ssh/authorized_keys`. Приватную часть целиком, вместе со строками `BEGIN` и `END`, положите в секрет `VPS_SSH_KEY`. В репозиторий и в чат этот файл не кладите.
+
+Отпечаток сервера, который workflow будет сверять:
+
+```bash
+ssh-keyscan -p 22 -H 203.0.113.10
+```
+
+Вместо `203.0.113.10` подставьте адрес своего VPS. Весь вывод — секрет `VPS_KNOWN_HOSTS`.
+
+Права на установку unit и перезапуск, без пароля и без остальных команд. Файл `/etc/sudoers.d/ebilbot`, режим `440`:
+
+```
+ebilbot ALL=(root) NOPASSWD: /usr/bin/install -m 644 -o root -g root -T /opt/ebilbot/deploy/ebilbot.service.rendered /etc/systemd/system/ebilbot.service
+ebilbot ALL=(root) NOPASSWD: /usr/bin/systemctl daemon-reload
+ebilbot ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now ebilbot.service
+ebilbot ALL=(root) NOPASSWD: /usr/bin/systemctl restart ebilbot.service
+ebilbot ALL=(root) NOPASSWD: /usr/bin/systemctl is-active --quiet ebilbot.service
+```
+
+Проверка синтаксиса: `sudo visudo -cf /etc/sudoers.d/ebilbot`. Если `VPS_APP_DIR` не `/opt/ebilbot`, в первой строке замените оба пути. Имя `ebilbot` в начале строк — это `VPS_USER`.
+
+Unit в репозитории — `deploy/ebilbot.service`. На сервер попадает уже с подставленными пользователем и каталогом. Для ручной установки те же заглушки заменяют сами, как в README. Процесс запускается как `VPS_USER`, не как root. `EnvironmentFile` указывает на `.env`. Stdout и stderr идут в журнал. После пяти неудачных стартов за пять минут systemd перестаёт перезапускать службу. Сброс лимита: `systemctl reset-failed ebilbot`.
+
+## Секреты Actions
+
+Репозиторий → Settings → Secrets and variables → Actions. Значения в workflow не печатаются.
+
+| Секрет | Обязателен | Смысл |
+| --- | --- | --- |
+| `VPS_HOST` | да | Имя хоста или IPv4. Без схемы и без пользователя |
+| `VPS_USER` | да | Учётная запись на VPS, строчными буквами. Не root |
+| `VPS_SSH_KEY` | да | Приватный ключ выкладки |
+| `VPS_KNOWN_HOSTS` | да | Вывод `ssh-keyscan` |
+| `VPS_PORT` | нет | Порт SSH. Пустое значение — 22 |
+| `VPS_APP_DIR` | нет | Каталог бота. Пустое значение — `/opt/ebilbot` |
+
+Пока обязательных секретов нет, job `VPS` падает до SSH и сервер не трогает. `CI`, `Python` и `Security` от этого не зависят.
+
+Не создавайте секреты `DISCORD_TOKEN`, `OPENWEATHER_API_KEY`, `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET` для этого workflow.
+
+## Что делает выкладка
+
+1. Job `Checks` на push ждёт успешные прогоны `CI`, `Python` и `Security` этого коммита. Падение или таймаут в 25 минут отменяет выкладку.
+2. На сервере сохраняются текущие `.env` и `data/`.
+3. `rsync` обновляет код. `.env`, `data/`, `.venv/` и `.git/` не копируются и флагом `--delete` не удаляются.
+4. Если после копирования `.env` или `data/` отличаются от сохранённых, скрипт возвращает серверные копии и не перезапускает бота.
+5. Ставится virtualenv и `requirements.txt`, pip закреплён на `26.3.1`.
+6. Unit копируется в `/etc/systemd/system/ebilbot.service`, служба включается и перезапускается. Job падает, если `systemctl is-active` не видит её активной.
+
+Журнал службы на сервере: `journalctl -u ebilbot.service -n 40 --no-pager`. В лог Actions он не копируется.

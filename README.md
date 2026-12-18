@@ -56,9 +56,11 @@ python -m ebilbot
 
 Остановка — обычный сигнал терминала: процесс закрывает HTTP-сессию и цикл Twitch.
 
-Процесс один. Unit лежит в `deploy/ebilbot.service`. В нём пример пользователя `ebilbot` и пути-заглушки: `WorkingDirectory` — каталог checkout, `ExecStart` — `python` из `.venv` с `-m ebilbot`, `EnvironmentFile` — файл `.env` вне git. Их заменяют на свои до установки. Пользователь из `User=` должен иметь право записи в `data/`.
+Процесс один. Unit лежит в `deploy/ebilbot.service`. В нём заглушки `@APP_USER@`, `@APP_GROUP@` и `@APP_DIR@`: `WorkingDirectory` — каталог бота, `ExecStart` — `python` из `.venv` с `-m ebilbot`, `EnvironmentFile` — файл `.env` вне git. Пользователь из `User=` должен иметь право записи в `data/`.
 
 Логи процесса пишутся в stderr. Уровень задаёт `LOG_LEVEL` (по умолчанию `INFO`). Служба отправляет stdout и stderr в журнал.
+
+Ручная установка: сначала замените заглушки, затем:
 
 ```bash
 cp deploy/ebilbot.service /etc/systemd/system/ebilbot.service
@@ -66,6 +68,8 @@ systemctl daemon-reload
 systemctl enable ebilbot
 systemctl start ebilbot
 ```
+
+На VPS те же заглушки подставляет `.github/workflows/deploy.yml` и сам ставит unit в `/opt/ebilbot`. Подготовка сервера и секреты SSH — в [docs/deploy.md](docs/deploy.md).
 
 Журнал: `journalctl -u ebilbot -e`. Сбой любой команды пишется туда (`Command <имя> failed: <тип>` и traceback), а в чат уходит общее сообщение об ошибке, без текста исключения. Если перезапуски упёрлись в лимит (`result resources`, «Start request repeated too quickly»), сброс: `systemctl reset-failed ebilbot`.
 
@@ -133,5 +137,6 @@ mypy
 
 - [docs/architecture.md](docs/architecture.md) — слои, реестр feature, поток сообщения
 - [docs/adding-a-feature.md](docs/adding-a-feature.md) — новый файл в `ebilbot/features/` и декоратор `@registry.feature`
+- [docs/deploy.md](docs/deploy.md) — VPS, systemd и секреты выкладки
 
 Остальное собрано в [docs/README.md](docs/README.md): инвентарь референса, окружение и соглашения.

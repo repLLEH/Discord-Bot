@@ -5,9 +5,10 @@ Workflow этого репозитория дополняет проверку `
 Рядом с ним работают:
 
 - `.github/workflows/python.yml` — pytest, mypy и аудит зависимостей, когда в дереве уже есть `pyproject.toml`, `requirements.txt` или `requirements-dev.txt`;
-- `.github/workflows/security.yml` — поиск секретов и SAST на каждом pull request и на каждом push в `main`.
+- `.github/workflows/security.yml` — поиск секретов и SAST на каждом pull request и на каждом push в `main`;
+- `.github/workflows/deploy.yml` — выкладка на VPS после успешных `CI`, `Python` и `Security`. Только push в `main` и ручной запуск с `main`. Подробности в [deploy.md](deploy.md).
 
-Оба запускаются также вручную через `workflow_dispatch`. `permissions` — только `contents: read`. Сторонние GitHub Actions не используются. По SHA коммита закреплены `actions/checkout` v7.0.1 и `actions/setup-python` v7.1.0. `continue-on-error` нигде нет.
+`python.yml` и `security.yml` запускаются также вручную через `workflow_dispatch`. У `CI`, `Python` и `Security` в `permissions` только `contents: read`. Job ожидания в `deploy.yml` добавляет `actions: read`, чтобы прочитать итог соседних workflow. Сторонние GitHub Actions не используются. По SHA коммита закреплены `actions/checkout` v7.0.1 и `actions/setup-python` v7.1.0. `continue-on-error` нигде нет.
 
 Пока в дереве нет файлов проекта, шаги pytest, mypy и pip-audit пропускаются условием `if`. Секретный скан и SAST при этом выполняются.
 
@@ -39,19 +40,19 @@ CodeQL для Python не включён. В `main` нет исходников 
 
 ## Секреты, которых у workflow быть не должно
 
-Секреты бота живут только в `.env` на машине, где он запущен. Workflow не читает `secrets.*` и не создаёт `.env`. Не добавляйте в эти workflow и не передавайте шагам:
+Секреты бота живут только в `.env` на машине, где он запущен. `ci.yml`, `python.yml` и `security.yml` не читают `secrets.*` и не создают `.env`. `deploy.yml` читает только параметры SSH: `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`, `VPS_KNOWN_HOSTS`, и при необходимости `VPS_PORT` и `VPS_APP_DIR`. Не добавляйте в workflow и не передавайте шагам:
 
 - `DISCORD_TOKEN`;
 - `OPENWEATHER_API_KEY`;
 - `TWITCH_CLIENT_ID` и `TWITCH_CLIENT_SECRET`;
 - строки подключения к базе и пароли;
 - OAuth-токены, персональные access token, ключи публикации пакетов;
-- приватные ключи и webhook URL с секретом;
+- приватные ключи, кроме `VPS_SSH_KEY` в `deploy.yml`, и webhook URL с секретом;
 - `SEMGREP_APP_TOKEN`.
 
-`GITHUB_TOKEN` GitHub выдаёт сам. `permissions` оставляют ему чтение содержимого репозитория. Шаги установки, тестов, mypy, аудита, gitleaks и Semgrep затирают его пустой строкой.
+`GITHUB_TOKEN` GitHub выдаёт сам. У `CI`, `Python` и `Security` ему остаётся чтение содержимого репозитория. Job ожидания в `deploy.yml` дополнительно читает итоги Actions и держит токен только в этом шаге. Шаг SSH затирает токен пустой строкой. Шаги установки, тестов, mypy, аудита, gitleaks и Semgrep тоже затирают его.
 
-Workflow подписан на `pull_request`. Код из pull request выполняется без секретов репозитория. В `.env.example` значения этих переменных остаются пустыми. Строка в форме настоящего токена уронит gitleaks.
+`CI`, `Python` и `Security` подписаны на `pull_request`. Код из pull request выполняется без секретов репозитория. `deploy.yml` на pull request не запускается. В `.env.example` значения этих переменных остаются пустыми. Строка в форме настоящего токена уронит gitleaks.
 
 ## Как добавить проверку нового пакета
 
