@@ -2,19 +2,26 @@
 Description=Ebilvil Discord bot
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
+# Один процесс. Заглушки @APP_USER@, @APP_GROUP@ и @APP_DIR@ подставляет
+# выкладка на VPS. Для ручной установки замените их до systemctl enable.
+# Пользователь User= должен иметь право записи в data/ внутри WorkingDirectory
+# (файл состояния по умолчанию data/state.json).
 Type=simple
 User=@APP_USER@
 Group=@APP_GROUP@
 WorkingDirectory=@APP_DIR@
+# Файл .env вне git. Секреты в репозиторий не кладутся.
 EnvironmentFile=@APP_DIR@/.env
 ExecStart=@APP_DIR@/.venv/bin/python -m ebilbot
 Restart=on-failure
-RestartSec=5
-StartLimitIntervalSec=60
-StartLimitBurst=5
+RestartSec=10
 TimeoutStopSec=20
+StandardOutput=journal
+StandardError=journal
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

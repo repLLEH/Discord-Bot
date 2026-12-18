@@ -57,7 +57,7 @@ ebilbot ALL=(root) NOPASSWD: /usr/bin/systemctl is-active --quiet ebilbot.servic
 
 Проверка синтаксиса: `sudo visudo -cf /etc/sudoers.d/ebilbot`. Если `VPS_APP_DIR` не `/opt/ebilbot`, в первой строке замените оба пути. Имя `ebilbot` в начале строк — это `VPS_USER`.
 
-Unit в репозитории — `deploy/ebilbot.service`. На сервер попадает уже с подставленными пользователем и каталогом. Процесс запускается как `VPS_USER`, не как root. `EnvironmentFile` указывает на `.env`. После пяти неудачных стартов за минуту systemd перестаёт перезапускать службу.
+Unit в репозитории — `deploy/ebilbot.service`. На сервер попадает уже с подставленными пользователем и каталогом. Для ручной установки те же заглушки заменяют сами, как в README. Процесс запускается как `VPS_USER`, не как root. `EnvironmentFile` указывает на `.env`. Stdout и stderr идут в журнал. После пяти неудачных стартов за пять минут systemd перестаёт перезапускать службу. Сброс лимита: `systemctl reset-failed ebilbot`.
 
 ## Секреты Actions
 

@@ -24,14 +24,20 @@ class CryptoFeature(Feature):
         requested = list(symbols) or list(DEFAULT_SYMBOLS)
         try:
             quotes = await self.services.crypto.quotes(requested)
+            if not quotes:
+                await ctx.reply("❌ Не удалось получить данные о криптовалютах")
+                return
+            await ctx.reply(embed=_embed(quotes))
         except Exception:
             logger.exception("Crypto command failed")
-            await ctx.reply("❌ Ошибка при получении данных о криптовалютах")
-            return
-        if not quotes:
-            await ctx.reply("❌ Не удалось получить данные о криптовалютах")
-            return
-        await ctx.reply(embed=_embed(quotes))
+            await _reply_error(ctx)
+
+
+async def _reply_error(ctx: commands.Context[Any]) -> None:
+    try:
+        await ctx.reply("❌ Ошибка при получении данных о криптовалютах")
+    except Exception:
+        logger.error("Crypto command failed to reply")
 
 
 def _embed(quotes: list[Quote]) -> discord.Embed:
