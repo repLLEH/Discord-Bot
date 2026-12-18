@@ -6,6 +6,7 @@ from typing import Any, ClassVar
 
 from discord.ext import commands
 
+from ebilbot.command_guard import install_command_guards
 from ebilbot.services import Services
 
 
@@ -24,6 +25,7 @@ class Feature(commands.Cog):
         super().__init__()
         self.bot = bot
         self.services = services
+        install_command_guards(self)
 
     def help_lines(self) -> list[str]:
         lines: list[str] = []

@@ -71,7 +71,7 @@ systemctl start ebilbot
 
 На VPS те же заглушки подставляет `.github/workflows/deploy.yml` и сам ставит unit в `/opt/ebilbot`. Подготовка сервера и секреты SSH — в [docs/deploy.md](docs/deploy.md).
 
-Журнал: `journalctl -u ebilbot -e`. Если перезапуски упёрлись в лимит (`result resources`, «Start request repeated too quickly»), сброс: `systemctl reset-failed ebilbot`.
+Журнал: `journalctl -u ebilbot -e`. Сбой любой команды пишется туда (`Command <имя> failed: <тип>` и traceback), а в чат уходит общее сообщение об ошибке, без текста исключения. Если перезапуски упёрлись в лимит (`result resources`, «Start request repeated too quickly»), сброс: `systemctl reset-failed ebilbot`.
 
 Каталог `data/` должен быть доступен на запись пользователю, под которым запущен процесс. Файл можно удалить: бот начнёт с пустых подписок и разрешённых «всех каналов».
 
