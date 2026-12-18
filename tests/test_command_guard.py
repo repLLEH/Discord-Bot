@@ -1,0 +1,156 @@
+"""Every prefix command logs a failure and answers instead of raising."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import pytest
+from discord.ext import commands
+
+from ebilbot.bot import EbilBot
+from ebilbot.command_guard import is_guarded
+from ebilbot.config import Settings
+from ebilbot.phrases import BAD_ARGS, ERROR, WEATHER_ERROR
+from ebilbot.registry import Feature, FeatureRegistry
+from ebilbot.services import build_services
+from tests.conftest import make_settings
+from tests.fakes import FakeCtx, FakeHttp
+
+
+def test_every_loaded_command_is_guarded(harness: Any) -> None:
+    commands_found = list(harness.bot.walk_commands())
+    assert commands_found
+    bare = [command.qualified_name for command in commands_found if not is_guarded(command)]
+    assert bare == []
+
+
+async def test_command_exception_replies_and_logs_the_type(tmp_path: Any, caplog: Any) -> None:
+    local = FeatureRegistry()
+
+    @local.feature
+    class BoomFeature(Feature):
+        title = "тест"
+        order = 1
+
+        @commands.command(name="бум", brief="тест")
+        async def boom(self, ctx: commands.Context[Any]) -> None:
+            raise RuntimeError("clock broke")
+
+        @commands.command(name="плохо", brief="тест")
+        async def bad(self, ctx: commands.Context[Any]) -> None:
+            raise commands.BadArgument()
+
+    settings: Settings = make_settings(tmp_path)
+    bot = EbilBot(settings)
+    bot.services = build_services(settings, FakeHttp())
+    await local.load(bot, bot.services)
+    cog = bot.get_cog("BoomFeature")
+    assert cog is not None
+    ctx = FakeCtx()
+    with caplog.at_level(logging.ERROR):
+        await cog.boom(ctx)
+    assert ctx.messages[0]["content"] == ERROR
+    assert "clock broke" not in ctx.messages[0]["content"]
+    assert "Command бум failed: RuntimeError" in caplog.text
+    assert settings.discord_token not in caplog.text
+    assert settings.discord_token not in ctx.messages[0]["content"]
+
+    with pytest.raises(commands.BadArgument):
+        await cog.bad(FakeCtx())
+
+
+async def test_failed_reply_does_not_escape(harness: Any, caplog: Any) -> None:
+    cog = harness.bot.get_cog("CoreFeature")
+    assert cog is not None
+
+    class DeadCtx(FakeCtx):
+        async def reply(self, content: Any = None, **kwargs: Any) -> None:
+            raise OSError("socket closed")
+
+    with caplog.at_level(logging.ERROR):
+        await cog.hello(DeadCtx())
+    assert "Command привет failed: OSError" in caplog.text
+    assert "Command привет failed to reply: OSError" in caplog.text
+    assert harness.bot.settings.discord_token not in caplog.text
+
+
+async def test_command_error_handler_replies_without_raising(harness: Any, caplog: Any) -> None:
+    ctx = FakeCtx()
+    ctx.command = harness.bot.get_command("poll")  # type: ignore[attr-defined]
+    with caplog.at_level(logging.INFO):
+        await harness.bot.on_command_error(ctx, commands.BadArgument())
+    assert ctx.messages[0]["content"] == BAD_ARGS.format(prefix="!")
+    assert "Command poll rejected: BadArgument" in caplog.text
+
+    class DeadCtx(FakeCtx):
+        async def reply(self, content: Any = None, **kwargs: Any) -> None:
+            raise OSError("socket closed")
+
+    dead = DeadCtx()
+    dead.command = ctx.command  # type: ignore[attr-defined]
+    with caplog.at_level(logging.ERROR):
+        await harness.bot.on_command_error(dead, commands.CommandInvokeError(RuntimeError("hidden")))
+    assert "Command poll failed: RuntimeError" in caplog.text
+    assert "Command poll failed to reply: OSError" in caplog.text
+    assert "hidden" not in "".join(message.get("content") or "" for message in dead.messages)
+
+
+async def test_weather_keeps_its_own_error_text(harness: Any, caplog: Any) -> None:
+    async def boom(city: str) -> None:
+        raise TimeoutError()
+
+    harness.bot.services.weather.forecast_by_city = boom
+    cog = harness.bot.get_cog("WeatherFeature")
+    assert cog is not None
+    ctx = FakeCtx()
+    with caplog.at_level(logging.ERROR):
+        await cog.weather(ctx, city_name="минск")
+    assert ctx.messages[0]["content"] == WEATHER_ERROR
+    assert "Weather command failed: TimeoutError" in caplog.text
+    assert harness.bot.settings.discord_token not in caplog.text
+
+
+async def test_panel_action_failure_replies(harness: Any, caplog: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ebilbot.domain.panel import take_snapshot
+    from ebilbot.features.settings_panel import SettingsPanel
+
+    def explode(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("panel broke")
+
+    monkeypatch.setattr("ebilbot.features.settings_panel.apply_control", explode)
+    snapshot = take_snapshot(harness.bot.services.store, 3, "audit", None, {})
+    panel = SettingsPanel(harness.bot.services, 3, snapshot, None)
+
+    class _Permissions:
+        administrator = True
+
+    class _User:
+        guild_permissions = _Permissions()
+
+    class _Response:
+        def __init__(self) -> None:
+            self.done = False
+            self.messages: list[str] = []
+
+        def is_done(self) -> bool:
+            return self.done
+
+        async def send_message(self, content: str, **kwargs: Any) -> None:
+            self.done = True
+            self.messages.append(content)
+
+    class _Interaction:
+        def __init__(self) -> None:
+            self.guild_id = 3
+            self.guild = None
+            self.user = _User()
+            self.response = _Response()
+
+    interaction = _Interaction()
+    with caplog.at_level(logging.ERROR):
+        await panel.handle(interaction, "ebil:audit:reset", ())
+    assert interaction.response.messages == [ERROR]
+    assert "Settings panel action guild=3 failed: RuntimeError" in caplog.text
+    assert "panel broke" not in interaction.response.messages[0]
+    assert harness.bot.settings.discord_token not in caplog.text

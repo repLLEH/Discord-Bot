@@ -9,6 +9,7 @@ from typing import Any
 import discord
 from discord.ext import commands
 
+from ebilbot.command_guard import log_failure, safe_reply
 from ebilbot.domain.radio import (
     DEBUG_STREAM_URL,
     DEBUG_VARIANTS,
@@ -47,7 +48,8 @@ class VoiceFeature(Feature):
         try:
             await channel.connect()
         except discord.ClientException as exc:
-            await ctx.reply(f"❌ Ошибка подключения: {exc}")
+            log_failure("Voice connect", exc)
+            await safe_reply(ctx, f"❌ Ошибка подключения: {exc}", command_name="join")
             return
         await ctx.reply(f"✅ Подключился к каналу **{channel.name}**")
 
@@ -181,6 +183,7 @@ class VoiceFeature(Feature):
                     break
                 embed.add_field(name=f"❌ {name}", value="Не воспроизводится", inline=False)
             except Exception as exc:
+                log_failure(f"Radio debug {name}", exc)
                 embed.add_field(name=f"❌ {name}", value=f"Ошибка: {str(exc)[:100]}", inline=False)
         await ctx.reply(embed=embed)
 
@@ -203,6 +206,7 @@ class VoiceFeature(Feature):
                 else:
                     embed.add_field(name=f"❌ {station.name}", value=f"Не работает\n`{station.url}`", inline=False)
             except Exception as exc:
+                log_failure(f"Radio test {station.name}", exc)
                 embed.add_field(
                     name=f"❌ {station.name}",
                     value=f"Ошибка: {str(exc)[:100]}\n`{station.url}`",
@@ -220,7 +224,8 @@ class VoiceFeature(Feature):
             try:
                 voice = await channel.connect()
             except discord.ClientException as exc:
-                await ctx.reply(f"❌ Ошибка подключения: {exc}")
+                log_failure("Voice connect", exc)
+                await safe_reply(ctx, f"❌ Ошибка подключения: {exc}", command_name="radio")
                 return None
         await self._halt(voice)
         return voice
@@ -245,8 +250,8 @@ class VoiceFeature(Feature):
             voice.play(source, after=_after(label))
             await asyncio.sleep(self.services.settings.radio_stabilize_seconds)
             return bool(voice.is_playing())
-        except Exception:
-            logger.exception("Playback failed for %s", label)
+        except Exception as exc:
+            log_failure(f"Playback {label}", exc)
             if voice.is_playing():
                 voice.stop()
             await asyncio.sleep(self.services.settings.radio_stop_seconds)
@@ -271,8 +276,8 @@ def _author_channel(ctx: commands.Context[Any]) -> discord.VoiceChannel | discor
 
 def _after(label: str) -> Any:
     def callback(error: BaseException | None) -> None:
-        if error:
-            logger.error("Player %s: %s", label, error)
+        if error is not None:
+            log_failure(f"Player {label}", error)
         else:
             logger.info("Player %s stopped", label)
 

@@ -10,6 +10,7 @@ import discord
 from discord.ext import commands
 
 from ebilbot.access import command_allowed
+from ebilbot.command_guard import log_failure, safe_reply
 from ebilbot.config import Settings
 from ebilbot.features import discover_features
 from ebilbot.http_client import AiohttpHttpClient
@@ -74,30 +75,43 @@ class EbilBot(commands.Bot):
             await self.process_commands(message)
 
     async def on_command_error(self, context: commands.Context[Any], error: commands.CommandError) -> None:
+        try:
+            await self._reply_command_error(context, error)
+        except Exception as exc:
+            log_failure("Command error handler", exc)
+
+    async def _reply_command_error(self, context: commands.Context[Any], error: commands.CommandError) -> None:
         prefix = self.settings.command_prefix
+        name = _logged_command_name(context)
         if isinstance(error, commands.CommandInvokeError):
-            logger.error("Command %s failed", context.command, exc_info=error.original)
-            await context.reply(ERROR)
+            log_failure(f"Command {name}", error.original)
+            await safe_reply(context, ERROR, command_name=name)
             return
         if isinstance(error, commands.CommandNotFound):
-            await context.reply(UNKNOWN.format(prefix=prefix))
+            logger.info("Unknown command")
+            await safe_reply(context, UNKNOWN.format(prefix=prefix), command_name=name)
             return
         if isinstance(error, commands.MissingPermissions):
-            await context.reply(NO_ADMIN)
+            logger.info("Command %s rejected: %s", name, type(error).__name__)
+            await safe_reply(context, NO_ADMIN, command_name=name)
             return
         if isinstance(error, commands.MissingRequiredArgument):
-            await context.reply(MISSING_ARGS.format(prefix=prefix))
+            logger.info("Command %s rejected: %s", name, type(error).__name__)
+            await safe_reply(context, MISSING_ARGS.format(prefix=prefix), command_name=name)
             return
         if isinstance(error, commands.NoPrivateMessage):
-            await context.reply(GUILD_ONLY)
+            logger.info("Command %s rejected: %s", name, type(error).__name__)
+            await safe_reply(context, GUILD_ONLY, command_name=name)
             return
         if isinstance(error, commands.UserInputError):
-            await context.reply(BAD_ARGS.format(prefix=prefix))
+            logger.info("Command %s rejected: %s", name, type(error).__name__)
+            await safe_reply(context, BAD_ARGS.format(prefix=prefix), command_name=name)
             return
         if isinstance(error, commands.CheckFailure):
+            logger.info("Command %s rejected: %s", name, type(error).__name__)
             return
-        logger.error("Unhandled command error: %s", error)
-        await context.reply(ERROR)
+        log_failure(f"Command {name}", error)
+        await safe_reply(context, ERROR, command_name=name)
 
     def _allowed(self, context: commands.Context[Any]) -> bool:
         if self.services is None:
@@ -121,6 +135,14 @@ class EbilBot(commands.Bot):
             await message.add_reaction("👋")
         except discord.HTTPException:
             logger.debug("Could not add a mention reaction", exc_info=True)
+
+
+def _logged_command_name(context: commands.Context[Any]) -> str:
+    command = context.command
+    qualified = getattr(command, "qualified_name", None)
+    if isinstance(qualified, str) and qualified:
+        return qualified
+    return "unknown"
 
 
 def _command_root(context: commands.Context[Any]) -> str | None:

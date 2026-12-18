@@ -9,6 +9,7 @@ from typing import Any
 import discord
 from discord.ext import commands
 
+from ebilbot.command_guard import guard_interaction
 from ebilbot.domain.panel import (
     CONTROL_SECTION,
     CONTROL_TWITCH_ADD,
@@ -92,6 +93,7 @@ class SettingsPanel(discord.ui.View):
         for spec in controls_for(snapshot):
             self.add_item(_component(spec))
 
+    @guard_interaction
     async def handle(self, interaction: discord.Interaction[Any], custom_id: str, values: tuple[str, ...]) -> None:
         if not await _guard(interaction, self.guild_id):
             return
@@ -125,6 +127,7 @@ class SettingsPanel(discord.ui.View):
             notice=effect.notice,
         )
 
+    @guard_interaction
     async def submit_twitch_add(self, interaction: discord.Interaction[Any], raw_name: str, message: str) -> None:
         if not await _guard(interaction, self.guild_id):
             return
@@ -159,6 +162,7 @@ class SettingsPanel(discord.ui.View):
             notice=effect.notice,
         )
 
+    @guard_interaction
     async def submit_twitch_message(self, interaction: discord.Interaction[Any], raw_name: str, message: str) -> None:
         if not await _guard(interaction, self.guild_id):
             return

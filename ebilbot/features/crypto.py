@@ -1,15 +1,13 @@
 """Cryptocurrency and index commands."""
 
-import logging
 from typing import Any
 
 import discord
 from discord.ext import commands
 
+from ebilbot.command_guard import log_failure, safe_reply
 from ebilbot.domain.crypto import DEFAULT_SYMBOLS, Quote, quote_text
 from ebilbot.registry import registry, Feature
-
-logger = logging.getLogger(__name__)
 
 FIELD_LIMIT = 24
 
@@ -28,16 +26,9 @@ class CryptoFeature(Feature):
                 await ctx.reply("❌ Не удалось получить данные о криптовалютах")
                 return
             await ctx.reply(embed=_embed(quotes))
-        except Exception:
-            logger.exception("Crypto command failed")
-            await _reply_error(ctx)
-
-
-async def _reply_error(ctx: commands.Context[Any]) -> None:
-    try:
-        await ctx.reply("❌ Ошибка при получении данных о криптовалютах")
-    except Exception:
-        logger.error("Crypto command failed to reply")
+        except Exception as exc:
+            log_failure("Crypto command", exc)
+            await safe_reply(ctx, "❌ Ошибка при получении данных о криптовалютах", command_name="крипта")
 
 
 def _embed(quotes: list[Quote]) -> discord.Embed:

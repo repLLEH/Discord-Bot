@@ -6,6 +6,7 @@ from typing import Any
 import discord
 from discord.ext import commands, tasks
 
+from ebilbot.command_guard import log_failure
 from ebilbot.domain.twitch import default_twitch_message, extract_channel_name
 from ebilbot.registry import registry, Feature
 from ebilbot.services import Services
@@ -132,8 +133,8 @@ class TwitchFeature(Feature):
         for guild_id, subscription in self.services.store.all_twitch():
             try:
                 await self._check_one(guild_id, subscription)
-            except Exception:
-                logger.exception("Twitch monitor failed for %s", subscription.channel_name)
+            except Exception as exc:
+                log_failure(f"Twitch monitor {subscription.channel_name}", exc)
 
     async def _check_one(self, guild_id: int, subscription: TwitchSubscription) -> None:
         streams = await self.services.twitch.streams(subscription.channel_name)
