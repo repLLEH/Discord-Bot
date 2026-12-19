@@ -34,6 +34,15 @@ class VoiceFeature(Feature):
     title = "🎵 Музыка и радио"
     order = 50
 
+    async def cog_check(self, ctx: commands.Context[Any]) -> bool:
+        if ctx.guild is None:
+            return True
+        chosen = self.services.store.radio_channel(ctx.guild.id)
+        if chosen is None or ctx.channel.id == chosen:
+            return True
+        await ctx.reply(f"Команды радио доступны в <#{chosen}>.")
+        return False
+
     @commands.command(name="join", aliases=["подключиться"], brief="подключиться к вашему голосовому каналу")
     @commands.guild_only()
     async def join(self, ctx: commands.Context[Any]) -> None:
@@ -45,8 +54,12 @@ class VoiceFeature(Feature):
             current = getattr(ctx.voice_client.channel, "name", "голосовой")
             await ctx.reply(f"✅ Я уже в канале **{current}**")
             return
+        blocked = _voice_block_reason(ctx, channel)
+        if blocked is not None:
+            await ctx.reply(blocked)
+            return
         try:
-            await channel.connect()
+            await channel.connect(reconnect=True, self_deaf=True)
         except discord.ClientException as exc:
             log_failure("Voice connect", exc)
             await safe_reply(ctx, f"❌ Ошибка подключения: {exc}", command_name="join")
@@ -95,7 +108,11 @@ class VoiceFeature(Feature):
                 await status.edit(content="", embed=embed)
                 return
         await status.edit(
-            content="❌ Не удалось подключиться к радиостанциям. Попробуйте `!radio_simple` для упрощенной версии."
+            content=(
+                "❌ Станции не заиграли. Проверьте, что на сервере есть `ffmpeg` "
+                "и бот может открыть поток. Если бот в канале, но тишина — "
+                "нужно право Speak и исходящий UDP до Discord."
+            )
         )
 
     @commands.command(name="radio_simple", aliases=["радио_простое"], brief="включить DFM без перебора станций")
@@ -151,7 +168,7 @@ class VoiceFeature(Feature):
         if voice is None:
             return
         await ctx.send("🔄 Пробую Opus кодек...")
-        playing = await self._attempt(voice, OPUS_RECORD.url, OPUS_FFMPEG, "Radio Record", opus=True)
+        playing = await self._attempt(voice, OPUS_RECORD.url, OPUS_FFMPEG, "Radio Record")
         if not playing:
             await ctx.reply("❌ Opus кодек тоже не работает. Проверьте настройки FFmpeg.")
             return
@@ -219,14 +236,30 @@ class VoiceFeature(Feature):
         if channel is None:
             await ctx.reply("❌ Вы не подключены к голосовому каналу!")
             return None
+        blocked = _voice_block_reason(ctx, channel)
+        if blocked is not None:
+            await ctx.reply(blocked)
+            return None
         voice = ctx.voice_client
         if voice is None:
             try:
-                voice = await channel.connect()
+                voice = await channel.connect(reconnect=True, self_deaf=True)
             except discord.ClientException as exc:
                 log_failure("Voice connect", exc)
                 await safe_reply(ctx, f"❌ Ошибка подключения: {exc}", command_name="radio")
                 return None
+        if not isinstance(voice, discord.VoiceClient):
+            await ctx.reply("❌ Голосовое соединение ещё не готово. Повторите команду.")
+            return None
+        if voice.channel is not channel:
+            await voice.move_to(channel)
+        if not voice.is_connected():
+            await ctx.reply("❌ Голосовое соединение ещё не готово. Повторите команду.")
+            return None
+        blocked = _voice_block_reason(ctx, channel)
+        if blocked is not None:
+            await ctx.reply(blocked)
+            return None
         await self._halt(voice)
         return voice
 
@@ -241,20 +274,41 @@ class VoiceFeature(Feature):
         url: str,
         options: dict[str, str],
         label: str,
-        *,
-        opus: bool = False,
     ) -> bool:
         await self._halt(voice)
         try:
-            source = _ffmpeg_source(url, options, opus=opus)
-            voice.play(source, after=_after(label))
-            await asyncio.sleep(self.services.settings.radio_stabilize_seconds)
-            return bool(voice.is_playing())
+            if await self._play_once(voice, url, options, label, opus=True):
+                return True
+            await self._halt(voice)
+            if await self._play_once(voice, url, options, label, opus=False):
+                return True
+            logger.warning("Radio stream %s did not stay up", label)
+            return False
         except Exception as exc:
             log_failure(f"Playback {label}", exc)
             if voice.is_playing():
                 voice.stop()
             await asyncio.sleep(self.services.settings.radio_stop_seconds)
+            return False
+
+    async def _play_once(
+        self,
+        voice: Any,
+        url: str,
+        options: dict[str, str],
+        label: str,
+        *,
+        opus: bool,
+    ) -> bool:
+        try:
+            source = _ffmpeg_source(url, options, opus=opus)
+            voice.play(source, after=_after(label))
+            await asyncio.sleep(self.services.settings.radio_stabilize_seconds)
+            return bool(voice.is_playing()) and bool(voice.is_connected())
+        except Exception as exc:
+            log_failure(f"Playback {label}", exc)
+            if voice.is_playing():
+                voice.stop()
             return False
 
 
@@ -264,6 +318,27 @@ def _ffmpeg_source(url: str, options: dict[str, str], *, opus: bool) -> discord.
     if opus:
         return discord.FFmpegOpusAudio(url, before_options=before_options, options=extra)
     return discord.FFmpegPCMAudio(url, before_options=before_options, options=extra)
+
+
+def _voice_block_reason(
+    ctx: commands.Context[Any],
+    channel: discord.VoiceChannel | discord.StageChannel,
+) -> str | None:
+    guild = ctx.guild
+    me = None if guild is None else guild.me
+    if me is None:
+        return None
+    permissions = channel.permissions_for(me)
+    if not permissions.connect:
+        return "❌ Нет права подключаться к этому голосовому каналу."
+    if not permissions.speak:
+        return "❌ Нет права Speak в этом голосовом канале. Без него бот заходит, но звука нет."
+    voice = me.voice
+    if voice is not None and (voice.mute or voice.deaf):
+        return "❌ Бот замьючен или оглушён на сервере, звук не пройдёт."
+    if isinstance(channel, discord.StageChannel) and voice is not None and voice.suppress:
+        return "❌ На этой сцене бот не спикер, звук не пройдёт."
+    return None
 
 
 def _author_channel(ctx: commands.Context[Any]) -> discord.VoiceChannel | discord.StageChannel | None:

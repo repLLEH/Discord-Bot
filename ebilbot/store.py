@@ -31,6 +31,17 @@ class AuditSettings:
     enabled: frozenset[str]
 
 
+@dataclass(frozen=True)
+class CleanupSettings:
+    """Delete the bot's own messages in ordinary channels after ``seconds``."""
+
+    enabled: bool
+    seconds: int
+
+
+DEFAULT_CLEANUP_SECONDS = 60
+
+
 class StateStore:
     """Guild state saved atomically so a crash cannot leave a half-written file."""
 
@@ -205,6 +216,58 @@ class StateStore:
         self._compact_audit(guild_id)
         self.save()
 
+    def system_channel(self, guild_id: int) -> int | None:
+        return _positive_id(self._read(guild_id).get("system_channel_id"))
+
+    def set_system_channel(self, guild_id: int, channel_id: int | None) -> None:
+        guild = self._edit(guild_id)
+        if channel_id is None:
+            guild.pop("system_channel_id", None)
+        else:
+            guild["system_channel_id"] = channel_id
+        self._drop_if_empty(guild_id)
+        self.save()
+
+    def radio_channel(self, guild_id: int) -> int | None:
+        return _positive_id(self._read(guild_id).get("radio_channel_id"))
+
+    def set_radio_channel(self, guild_id: int, channel_id: int | None) -> None:
+        guild = self._edit(guild_id)
+        if channel_id is None:
+            guild.pop("radio_channel_id", None)
+        else:
+            guild["radio_channel_id"] = channel_id
+        self._drop_if_empty(guild_id)
+        self.save()
+
+    def cleanup_settings(self, guild_id: int) -> CleanupSettings:
+        raw = self._read(guild_id).get("cleanup")
+        if not isinstance(raw, dict):
+            return CleanupSettings(True, DEFAULT_CLEANUP_SECONDS)
+        enabled = raw.get("enabled")
+        seconds = raw.get("seconds")
+        delay = seconds if isinstance(seconds, int) and seconds > 0 else DEFAULT_CLEANUP_SECONDS
+        return CleanupSettings(False if enabled is False else True, delay)
+
+    def set_cleanup(self, guild_id: int, *, enabled: bool, seconds: int | None = None) -> None:
+        current = self.cleanup_settings(guild_id)
+        delay = current.seconds if seconds is None else seconds
+        guild = self._edit(guild_id)
+        guild["cleanup"] = {"enabled": enabled, "seconds": delay}
+        self.save()
+
+    def protected_message_channels(self, guild_id: int) -> set[int]:
+        found: set[int] = set()
+        system = self.system_channel(guild_id)
+        if system is not None:
+            found.add(system)
+        audit = self.audit_settings(guild_id).channel_id
+        if audit is not None:
+            found.add(audit)
+        for subscription in self.twitch_subscriptions(guild_id):
+            found.add(subscription.discord_channel_id)
+        return found
+
     def set_twitch_live(self, guild_id: int, channel_name: str, is_live: bool) -> None:
         record = self._twitch_record(guild_id, channel_name)
         if record is None:
@@ -250,8 +313,21 @@ class StateStore:
 
     def _drop_if_empty(self, guild_id: int) -> None:
         guild = self._read(guild_id)
-        if not guild.get("allowed_channels") and not guild.get("twitch") and not guild.get("audit"):
+        if (
+            not guild.get("allowed_channels")
+            and not guild.get("twitch")
+            and not guild.get("audit")
+            and not guild.get("system_channel_id")
+            and not guild.get("radio_channel_id")
+            and not guild.get("cleanup")
+        ):
             self._guilds.pop(str(guild_id), None)
+
+
+def _positive_id(raw: object) -> int | None:
+    if isinstance(raw, int) and raw > 0:
+        return raw
+    return None
 
 
 def _parse_subscription(name: str, raw: object) -> TwitchSubscription | None:

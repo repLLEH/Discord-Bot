@@ -61,16 +61,22 @@ TEST_STATIONS: tuple[Station, ...] = (
     Station("t3", "Test Stream 3", "http://pub0202.101.ru:8000/stream/air/aac/64/102", ""),
 )
 
+# discord.py already asks ffmpeg for 48 kHz stereo. Extra codec flags and
+# -bufsize fought that output and could leave the voice client silent.
+# -rw_timeout is microseconds: a dead station fails in 10 seconds, not minutes.
 STABLE_FFMPEG: dict[str, str] = {
     "before_options": (
         "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 "
-        "-nostdin -hide_banner -loglevel error"
+        "-rw_timeout 10000000 -nostdin -hide_banner"
     ),
-    "options": "-vn -acodec pcm_s16le -ar 48000 -ac 2 -bufsize 64k",
+    "options": "-vn",
 }
 
 OPUS_FFMPEG: dict[str, str] = {
-    "before_options": "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -nostdin",
+    "before_options": (
+        "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 "
+        "-rw_timeout 10000000 -nostdin -hide_banner"
+    ),
     "options": "-vn",
 }
 

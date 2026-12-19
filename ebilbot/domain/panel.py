@@ -16,7 +16,8 @@ from ebilbot.store import StateStore
 SECTION_AUDIT = "audit"
 SECTION_CHANNELS = "channels"
 SECTION_TWITCH = "twitch"
-SECTIONS: frozenset[str] = frozenset({SECTION_AUDIT, SECTION_CHANNELS, SECTION_TWITCH})
+SECTION_BOT = "bot"
+SECTIONS: frozenset[str] = frozenset({SECTION_AUDIT, SECTION_CHANNELS, SECTION_TWITCH, SECTION_BOT})
 
 CONTROL_SECTION = "ebil:panel:section"
 CONTROL_AUDIT_CHANNEL = "ebil:audit:channel"
@@ -31,6 +32,12 @@ CONTROL_TWITCH_DESTINATION = "ebil:twitch:destination"
 CONTROL_TWITCH_ADD = "ebil:twitch:add"
 CONTROL_TWITCH_REMOVE = "ebil:twitch:remove"
 CONTROL_TWITCH_MESSAGE = "ebil:twitch:message"
+CONTROL_SYSTEM_CHANNEL = "ebil:bot:system"
+CONTROL_SYSTEM_RESET = "ebil:bot:system_reset"
+CONTROL_RADIO_CHANNEL = "ebil:bot:radio"
+CONTROL_RADIO_RESET = "ebil:bot:radio_reset"
+CONTROL_CLEANUP_ON = "ebil:bot:cleanup_on"
+CONTROL_CLEANUP_OFF = "ebil:bot:cleanup_off"
 
 PANEL_FOOTER = "Кнопки доступны администратору. Команды с ! продолжают работать. Панель слушает 15 минут."
 
@@ -63,6 +70,10 @@ class PanelSnapshot:
     allowed_channels: tuple[NamedChannel, ...]
     twitch: tuple[TwitchRow, ...]
     twitch_destination_id: int | None
+    system_channel_id: int | None
+    radio_channel_id: int | None
+    cleanup_enabled: bool
+    cleanup_seconds: int
 
 
 @dataclass(frozen=True)
@@ -109,6 +120,8 @@ def normalize_section(raw: str) -> str:
         return SECTION_TWITCH
     if text in {SECTION_AUDIT, "журнал", "лог"}:
         return SECTION_AUDIT
+    if text in {SECTION_BOT, "бот", "система"}:
+        return SECTION_BOT
     return SECTION_AUDIT
 
 
@@ -135,6 +148,7 @@ def take_snapshot(
         for item in store.twitch_subscriptions(guild_id)
     )
     destination = twitch_destination_id if twitch_destination_id is not None and twitch_destination_id > 0 else None
+    cleanup = store.cleanup_settings(guild_id)
     return PanelSnapshot(
         section=normalize_section(section),
         audit_channel_id=audit.channel_id,
@@ -142,6 +156,10 @@ def take_snapshot(
         allowed_channels=allowed,
         twitch=twitch,
         twitch_destination_id=destination,
+        system_channel_id=store.system_channel(guild_id),
+        radio_channel_id=store.radio_channel(guild_id),
+        cleanup_enabled=cleanup.enabled,
+        cleanup_seconds=cleanup.seconds,
     )
 
 
@@ -152,6 +170,8 @@ def controls_for(snapshot: PanelSnapshot) -> tuple[ControlSpec, ...]:
         items.extend(_channel_controls(snapshot))
     elif section == SECTION_TWITCH:
         items.extend(_twitch_controls(snapshot))
+    elif section == SECTION_BOT:
+        items.extend(_bot_controls())
     else:
         items.extend(_audit_controls(snapshot))
     return tuple(items)
@@ -168,6 +188,9 @@ def render_panel(snapshot: PanelSnapshot, *, notice: str | None = None) -> Panel
     elif snapshot.section == SECTION_TWITCH:
         title = "🔴 Twitch"
         lines.extend(_twitch_lines(snapshot))
+    elif snapshot.section == SECTION_BOT:
+        title = "🤖 Бот"
+        lines.extend(_bot_lines(snapshot))
     else:
         title = "📜 Журнал сервера"
         lines.extend(_audit_lines(snapshot))
@@ -220,6 +243,31 @@ def apply_control(
     if custom_id == CONTROL_CHANNELS_RESET:
         store.reset_channels(guild_id)
         return PanelEffect(True, "Список каналов сброшен. Бот снова отвечает везде.")
+    if custom_id == CONTROL_SYSTEM_CHANNEL:
+        channel_id = _first_id(values)
+        if channel_id is None:
+            return PanelEffect(False, "Некорректный канал системных сообщений.")
+        store.set_system_channel(guild_id, channel_id)
+        return PanelEffect(True, f"Системные сообщения: <#{channel_id}>.")
+    if custom_id == CONTROL_SYSTEM_RESET:
+        store.set_system_channel(guild_id, None)
+        return PanelEffect(True, "Канал системных сообщений сброшен.")
+    if custom_id == CONTROL_RADIO_CHANNEL:
+        channel_id = _first_id(values)
+        if channel_id is None:
+            return PanelEffect(False, "Некорректный канал радио.")
+        store.set_radio_channel(guild_id, channel_id)
+        return PanelEffect(True, f"Команды радио: <#{channel_id}>.")
+    if custom_id == CONTROL_RADIO_RESET:
+        store.set_radio_channel(guild_id, None)
+        return PanelEffect(True, "Канал радио сброшен.")
+    if custom_id == CONTROL_CLEANUP_ON:
+        store.set_cleanup(guild_id, enabled=True)
+        seconds = store.cleanup_settings(guild_id).seconds
+        return PanelEffect(True, f"Очистка включена: ответы удаляются через {seconds} с.")
+    if custom_id == CONTROL_CLEANUP_OFF:
+        store.set_cleanup(guild_id, enabled=False)
+        return PanelEffect(True, "Очистка выключена.")
     if custom_id == CONTROL_TWITCH_REMOVE:
         name = extract_channel_name(next(iter(values), ""))
         if not name:
@@ -293,8 +341,20 @@ def _section_spec(section: str) -> ControlSpec:
         OptionSpec(SECTION_AUDIT, "Журнал", default=section == SECTION_AUDIT, description="Канал и типы событий"),
         OptionSpec(SECTION_CHANNELS, "Каналы", default=section == SECTION_CHANNELS, description="Где бот отвечает"),
         OptionSpec(SECTION_TWITCH, "Twitch", default=section == SECTION_TWITCH, description="Уведомления о стримах"),
+        OptionSpec(SECTION_BOT, "Бот", default=section == SECTION_BOT, description="Система, радио, очистка"),
     )
     return ControlSpec("select", CONTROL_SECTION, "Раздел", 0, options=options, min_values=1, max_values=1)
+
+
+def _bot_controls() -> list[ControlSpec]:
+    return [
+        ControlSpec("channel", CONTROL_SYSTEM_CHANNEL, "Канал системных сообщений", 1),
+        ControlSpec("button", CONTROL_SYSTEM_RESET, "Сбросить систему", 2, style="danger"),
+        ControlSpec("channel", CONTROL_RADIO_CHANNEL, "Канал радио", 3),
+        ControlSpec("button", CONTROL_RADIO_RESET, "Сбросить радио", 2, style="secondary"),
+        ControlSpec("button", CONTROL_CLEANUP_ON, "Очистка вкл", 4, style="primary"),
+        ControlSpec("button", CONTROL_CLEANUP_OFF, "Очистка выкл", 4, style="danger"),
+    ]
 
 
 def _audit_controls(snapshot: PanelSnapshot) -> list[ControlSpec]:
@@ -378,6 +438,21 @@ def _audit_lines(snapshot: PanelSnapshot) -> list[str]:
         mark = "вкл" if item.key in snapshot.audit_enabled else "выкл"
         lines.append(f"`{item.key}` — {event_title(item.key)}: {mark}")
     return lines
+
+
+def _bot_lines(snapshot: PanelSnapshot) -> list[str]:
+    system = "не задан" if snapshot.system_channel_id is None else f"<#{snapshot.system_channel_id}>"
+    radio = "везде, где бот отвечает" if snapshot.radio_channel_id is None else f"<#{snapshot.radio_channel_id}>"
+    if snapshot.cleanup_enabled:
+        cleanup = f"включена, ответы удаляются через {snapshot.cleanup_seconds} с."
+    else:
+        cleanup = "выключена."
+    return [
+        f"Системные сообщения: {system}.",
+        f"Команды радио: {radio}.",
+        f"Очистка сообщений бота: {cleanup}",
+        "Журнал, панель и уведомления Twitch не удаляются.",
+    ]
 
 
 def _channel_lines(snapshot: PanelSnapshot) -> list[str]:
