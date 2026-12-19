@@ -12,13 +12,13 @@
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y python3 python3-venv python3-pip ffmpeg sudo rsync openssh-server
+sudo apt-get install -y python3 python3-venv python3-pip ffmpeg sudo rsync openssh-server curl unzip
 sudo useradd --create-home --shell /bin/bash ebilbot
 sudo mkdir -p /opt/ebilbot
 sudo chown ebilbot:ebilbot /opt/ebilbot
 ```
 
-Нужен Python 3.11 или новее. `ffmpeg` нужен радио и голосу. Вход по паролю для этой учётной записи лучше выключить (`PasswordAuthentication no` в sshd): workflow ходит только по ключу.
+Нужен Python 3.11 или новее. `ffmpeg` нужен радио и голосу. YouTube для `!play` ещё нужен Deno 2.3 или новее: выкладка ставит его в `/opt/ebilbot/.deno`, unit добавляет этот каталог в `PATH`. `curl` и `unzip` нужны установщику Deno. Если YouTube с адреса сервера отвечает проверкой «я не бот», положите Netscape cookies в `/opt/ebilbot/youtube-cookies.txt`, режим `600`, и путь в `YOUTUBE_COOKIES` внутри `.env`. Файл не копируется с машины разработчика и `rsync --delete` его не удаляет. Вход по паролю для этой учётной записи лучше выключить (`PasswordAuthentication no` в sshd): workflow ходит только по ключу.
 
 Файл окружения создаётся на сервере, не в git и не в секретах Actions. Скопируйте `.env.example` из своего клона в `/opt/ebilbot/.env`, заполните его и оставьте режим `600`. Если примера на сервере ещё нет, первый прогон скопирует код, не найдёт `.env` и остановится до `systemctl`. После этого на сервере уже лежит `.env.example`:
 
@@ -27,7 +27,7 @@ sudo -u ebilbot cp /opt/ebilbot/.env.example /opt/ebilbot/.env
 sudo chmod 600 /opt/ebilbot/.env
 ```
 
-`DISCORD_TOKEN` обязателен. `DATA_PATH` оставьте `data/state.json`: служба может писать только в `/opt/ebilbot/data`. Повторите workflow Deploy, когда файл заполнен.
+`DISCORD_TOKEN` обязателен. `DATA_PATH` оставьте `data/state.json`: служба может писать только в `/opt/ebilbot/data`. `YOUTUBE_COOKIES` необязателен; если задан, путь должен быть читаем пользователю службы и не лежать только в домашнем каталоге. Повторите workflow Deploy, когда файл заполнен.
 
 Отдельный ключ для Actions, на своей машине:
 
@@ -80,9 +80,9 @@ Unit в репозитории — `deploy/ebilbot.service`. На сервер �
 
 1. Job `Checks` на push ждёт успешные прогоны `CI`, `Python` и `Security` этого коммита. Падение или таймаут в 25 минут отменяет выкладку.
 2. На сервере сохраняются текущие `.env` и `data/`.
-3. `rsync` обновляет код. `.env`, `data/`, `.venv/` и `.git/` не копируются и флагом `--delete` не удаляются.
+3. `rsync` обновляет код. `.env`, `data/`, `.venv/`, `.deno/`, `youtube-cookies.txt` и `.git/` не копируются и флагом `--delete` не удаляются.
 4. Если после копирования `.env` или `data/` отличаются от сохранённых, скрипт возвращает серверные копии и не перезапускает бота.
-5. Ставится virtualenv и `requirements.txt`, pip закреплён на `26.3.1`.
+5. Ставится virtualenv и `requirements.txt`, pip закреплён на `26.3.1`. Если Deno 2.3+ ещё нет в `.deno/bin`, скрипт ставит его туда.
 6. Unit копируется в `/etc/systemd/system/ebilbot.service`, служба включается и перезапускается. Job падает, если `systemctl is-active` не видит её активной.
 
 Журнал службы на сервере: `journalctl -u ebilbot.service -n 40 --no-pager`. В лог Actions он не копируется.

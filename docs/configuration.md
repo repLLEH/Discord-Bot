@@ -19,6 +19,7 @@
 | `CRYPTO_CACHE_SECONDS` | нет | `60` | TTL котировки |
 | `RADIO_STABILIZE_SECONDS` | нет | `4` | Сколько ждать, пока поток реально заиграет |
 | `RADIO_STOP_SECONDS` | нет | `2` | Пауза после `stop()` перед следующим FFmpeg |
+| `YOUTUBE_COOKIES` | нет | пусто | Путь к Netscape `cookies.txt` для YouTube. Файл не логируется и в `repr` не попадает |
 | `LOG_LEVEL` | нет | `INFO` | Уровень `logging` |
 
 Неизвестная `TIMEZONE` или нечисловой интервал дают `SystemExit(2)` и сообщение в лог, без частичного старта.
@@ -39,7 +40,11 @@ Slash-команды не регистрируются. Пользователи
 
 Голос: на машине должен быть исполняемый файл `ffmpeg` в `PATH`. Библиотеки `PyNaCl` и `davey` ставятся из `requirements.txt`. Без `davey` discord.py 2.7 отказывается поднимать voice (`davey library needed in order to use voice`). `davey` закреплён как `>=0.1.7,<0.2`: discord.py 2.7.1 не вызывает `prepare_transition` у `davey` 0.2, сессия шифрования не готова, и слушатели не слышат звук при любых правах бота. Права администратора это не обходят.
 
-`!play` принимает ссылку только с YouTube, SoundCloud, Bandcamp, Vimeo и Twitch либо название. Название сначала ищется на YouTube, если YouTube отказал — на SoundCloud. Spotify в список не входит: его поток защищён и по ссылке не воспроизводится. YouTube может ответить проверкой «подтвердите, что вы не бот» на запрос с VPS: тогда ссылка YouTube не заиграет, а поиск уйдёт на SoundCloud.
+`!play` принимает ссылку только с YouTube, SoundCloud, Bandcamp, Vimeo и Twitch либо название. Ссылку Discord в `<...>` и адрес с `www.` без схемы бот нормализует. Название сначала ищется на YouTube, если YouTube отказал — на SoundCloud. Spotify в список не входит: его поток защищён и по ссылке не воспроизводится.
+
+YouTube для `!play` требует сразу несколько вещей. На машине стоит `ffmpeg`. В окружении бота стоит `yt-dlp[default]`, вместе с ним пакет `yt-dlp-ejs`. В `PATH` процесса есть Deno 2.3 или новее: одного Node по умолчанию yt-dlp не включает. Служба systemd видит Deno только из каталога бота `.deno/bin`, потому что `ProtectHome=true` и в unit задан свой `PATH`. Нужен исходящий HTTPS к YouTube. После разбора страницы бот не отдаёт `ffmpeg` прямую ссылку googlevideo: `ffmpeg` на такой URL часто получает 403. Аудио качает `yt-dlp` и пишет в stdin `ffmpeg`.
+
+С адреса VPS YouTube может ответить «Sign in to confirm you’re not a bot» даже при Deno и EJS. Тогда экспортируют cookies браузера в Netscape-файл на сервере, ставят режим `600`, прописывают путь в `YOUTUBE_COOKIES` и перезапускают бота. Файл держат в каталоге бота, например `/opt/ebilbot/youtube-cookies.txt`: домашний каталог службе закрыт. Cookies не кладут в git, в Actions и в чат. Пока файла нет, прямая ссылка YouTube получает отказ с этой причиной, а поиск по названию пробует SoundCloud.
 
 ## Внешние API
 
@@ -69,6 +74,6 @@ mypy
 
 Проверки CI — workflow `.github/workflows/ci.yml`: Python 3.12, `pytest`, `mypy`. Выкладка на VPS описана в [deploy.md](deploy.md).
 
-Процесс один. Остановка — сигнал терминала; `EbilBot.close` закрывает HTTP-сессию, `cog_unload` отменяет цикл Twitch. Unit — `deploy/ebilbot.service`: `WorkingDirectory` на каталог бота, `ExecStart` на `python` из `.venv` с `-m ebilbot`, `EnvironmentFile` на `.env` вне git, stdout и stderr в журнал. Ручная установка описана в README: сначала заменить заглушки `@APP_USER@`, `@APP_GROUP@` и `@APP_DIR@`, затем копирование в `/etc/systemd/system`, `daemon-reload`, `enable`, `start`. Выкладка на VPS подставляет те же заглушки сама. Журнал: `journalctl -u ebilbot -e`. Сброс лимита перезапусков: `systemctl reset-failed ebilbot`.
+Процесс один. Остановка — сигнал терминала; `EbilBot.close` закрывает HTTP-сессию, `cog_unload` отменяет цикл Twitch. Unit — `deploy/ebilbot.service`: `WorkingDirectory` на каталог бота, `ExecStart` на `python` из `.venv` с `-m ebilbot`, `EnvironmentFile` на `.env` вне git, `PATH` с `.deno/bin`, stdout и stderr в журнал. Ручная установка описана в README: сначала заменить заглушки `@APP_USER@`, `@APP_GROUP@` и `@APP_DIR@`, затем копирование в `/etc/systemd/system`, `daemon-reload`, `enable`, `start`. Выкладка на VPS подставляет те же заглушки сама. Журнал: `journalctl -u ebilbot -e`. Сброс лимита перезапусков: `systemctl reset-failed ebilbot`.
 
 Каталог `data/` должен быть доступен на запись тому пользователю, под которым запущен процесс. Файл можно удалить: бот начнёт с пустых подписок и разрешённых «всех каналов».

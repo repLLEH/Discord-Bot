@@ -47,9 +47,11 @@ class MediaRequest:
 def parse_media_request(raw: str) -> MediaRequest | str:
     """Return a request, or a Russian reason the argument cannot be played."""
 
-    text = raw.strip()
+    text = raw.strip().strip("<>").strip()
     if not text:
         return "Укажите ссылку или название трека."
+    if text.casefold().startswith("www."):
+        text = "https://" + text
     if _looks_like_url(text):
         checked = allowlisted_page_url(text)
         if checked is None:
@@ -83,6 +85,26 @@ def playback_source_allowed(page_url: str) -> bool:
     """The page yt-dlp actually resolved must still be on the allowlist."""
 
     return allowlisted_page_url(page_url) is not None
+
+
+def lookup_failure_reason(detail: str, *, youtube: bool) -> str:
+    """Map a yt-dlp failure to a Russian reason. The raw text is not shown."""
+
+    lowered = detail.casefold()
+    if "not a bot" in lowered or "confirm you’re not a bot" in lowered or "confirm you're not a bot" in lowered:
+        return (
+            "YouTube отказал в проверке «я не бот». "
+            "Нужны Deno, пакет yt-dlp[default] и файл cookies в YOUTUBE_COOKIES."
+        )
+    if "javascript runtime" in lowered or "js runtime" in lowered:
+        return "Для YouTube на сервере нет Deno. Поставьте Deno 2.3 или новее и перезапустите бота."
+    if "private video" in lowered or "this video is private" in lowered:
+        return "Ролик закрыт, его нельзя включить."
+    if "video unavailable" in lowered or "not available" in lowered:
+        return "Ролик недоступен."
+    if youtube:
+        return "YouTube не отдал этот ролик. Если отказ повторяется, нужен файл cookies в YOUTUBE_COOKIES."
+    return "Не удалось получить аудио по этому запросу."
 
 
 def track_block_reason(*, live: bool, duration: float | None) -> str | None:

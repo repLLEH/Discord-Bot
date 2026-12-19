@@ -120,6 +120,38 @@ install_dependencies() {
   "$APP_DIR/.venv/bin/pip" install --disable-pip-version-check -r "$APP_DIR/requirements.txt"
 }
 
+deno_ready() {
+  local bin="$1"
+  local version major rest minor
+  [[ -x "$bin" ]] || return 1
+  version=$("$bin" --version 2>/dev/null | awk 'NR==1 {print $2}')
+  [[ "$version" =~ ^[0-9]+\.[0-9]+ ]] || return 1
+  major=${version%%.*}
+  rest=${version#*.}
+  minor=${rest%%.*}
+  (( major > 2 || (major == 2 && minor >= 3) ))
+}
+
+install_deno() {
+  local dest="$APP_DIR/.deno"
+  local bin="$dest/bin/deno"
+  if deno_ready "$bin"; then
+    return 0
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "curl is not on PATH. Deno was not installed. YouTube playback needs Deno 2.3 or newer." >&2
+    return 0
+  fi
+  mkdir -p "$dest"
+  if ! curl -fsSL https://deno.land/install.sh | DENO_INSTALL="$dest" sh -s -- -y; then
+    echo "Deno install failed. YouTube playback needs Deno 2.3 or newer in $dest/bin." >&2
+    return 0
+  fi
+  if ! deno_ready "$bin"; then
+    echo "Deno is missing or older than 2.3 after install. YouTube playback will fail." >&2
+  fi
+}
+
 install_service() {
   local rendered="$APP_DIR/deploy/ebilbot.service.rendered"
   [[ -f "$rendered" ]] || die "Rendered unit is missing"
@@ -155,6 +187,10 @@ apply() {
   fi
   if [[ "${EBI_DEPLOY_SKIP_INSTALL:-}" != "1" ]]; then
     install_dependencies
+    install_deno
+  fi
+  if ! deno_ready "$APP_DIR/.deno/bin/deno" && ! command -v deno >/dev/null 2>&1; then
+    echo "Deno is not installed. YouTube links and search need Deno 2.3 or newer." >&2
   fi
   if [[ "${EBI_DEPLOY_SKIP_SYSTEMD:-}" == "1" ]]; then
     exit 0

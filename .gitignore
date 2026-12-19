@@ -9,5 +9,7 @@ build/
 .mypy_cache/
 .pytest_cache/
 data/
+.deno/
+youtube-cookies.txt
 *.log
 .DS_Store

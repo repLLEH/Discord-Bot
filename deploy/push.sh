@@ -90,6 +90,8 @@ deploy() {
     --exclude '.env' \
     --exclude 'data/' \
     --exclude '.venv/' \
+    --exclude '.deno/' \
+    --exclude 'youtube-cookies.txt' \
     --exclude '.git/' \
     --exclude '__pycache__/' \
     --exclude '.mypy_cache/' \

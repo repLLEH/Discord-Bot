@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Any
 
-from ebilbot.domain.media import allowlisted_page_url, parse_media_request, track_block_reason
+from ebilbot.domain.media import allowlisted_page_url, lookup_failure_reason, parse_media_request, track_block_reason
 from ebilbot.features.settings_panel import SettingsPanel
 from tests.fakes import FakeChannel, FakeCtx, FakeGuild
 
@@ -22,6 +22,12 @@ def test_media_request_accepts_known_hosts_and_search_text() -> None:
     assert not isinstance(search, str)
     assert search.query == "кино группа крови"
     assert search.url is None
+    wrapped = parse_media_request("<https://youtu.be/dQw4w9WgXcQ>")
+    assert not isinstance(wrapped, str)
+    assert wrapped.url == "https://youtu.be/dQw4w9WgXcQ"
+    bare = parse_media_request("www.youtube.com/watch?v=dQw4w9WgXcQ")
+    assert not isinstance(bare, str)
+    assert bare.url == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 
 
 def test_media_request_rejects_unknown_and_unsafe_urls() -> None:
@@ -48,7 +54,18 @@ def test_davey_is_pinned_below_0_2() -> None:
     assert "davey>=0.1.7,<0.2" in requirements
     assert "davey>=0.1.7,<0.2" in pyproject
     assert "davey>=0.2" not in requirements
-    assert "yt-dlp" in requirements
+    assert "yt-dlp[default]" in requirements
+    assert "yt-dlp[default]" in pyproject
+
+
+def test_youtube_bot_check_names_cookies_and_deno() -> None:
+    reason = lookup_failure_reason(
+        "ERROR: [youtube] abc: Sign in to confirm you’re not a bot.",
+        youtube=True,
+    )
+    assert "не бот" in reason
+    assert "YOUTUBE_COOKIES" in reason
+    assert "Deno" in reason
 
 
 async def test_expired_panel_message_is_deleted(harness: Any) -> None:

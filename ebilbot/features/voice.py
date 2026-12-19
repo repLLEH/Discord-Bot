@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import shlex
 from typing import Any
 
 import discord
 from discord.ext import commands
 
 from ebilbot.command_guard import log_failure, safe_reply
-from ebilbot.domain.media import parse_media_request
+from ebilbot.domain.failures import public_failure_reason
+from ebilbot.domain.media import lookup_failure_reason, parse_media_request
 from ebilbot.domain.radio import (
     DEBUG_STREAM_URL,
     DEBUG_VARIANTS,
@@ -26,7 +26,7 @@ from ebilbot.domain.radio import (
     TEST_WAIT_SECONDS,
     resolve_station,
 )
-from ebilbot.integrations.media import ResolvedTrack
+from ebilbot.integrations.media import PipedTrack, ResolvedTrack
 from ebilbot.registry import Feature, registry
 
 logger = logging.getLogger(__name__)
@@ -104,9 +104,9 @@ class VoiceFeature(Feature):
         if isinstance(resolved, str):
             await status.edit(content=f"❌ {resolved}")
             return
-        playing = await self._attempt(voice, resolved.stream_url, _stream_options(resolved), resolved.title)
-        if not playing:
-            await status.edit(content="❌ Не удалось начать воспроизведение.")
+        failure = await self._play_page(voice, resolved)
+        if failure is not None:
+            await status.edit(content=f"❌ {failure}")
             return
         embed = discord.Embed(title="🎵 Сейчас играет", description=resolved.title, color=0x00FF00)
         embed.add_field(name="Команды", value="`!stop` — остановить", inline=True)
@@ -317,6 +317,39 @@ class VoiceFeature(Feature):
             await asyncio.sleep(self.services.settings.radio_stop_seconds)
             return False
 
+    async def _play_page(self, voice: Any, track: ResolvedTrack) -> str | None:
+        await self._halt(voice)
+        source: PipedTrack | None = None
+        try:
+            source = PipedTrack(track.page_url, self.services.settings.youtube_cookies)
+            voice.play(source, after=_after(track.title))
+            # yt-dlp often needs several seconds before ffmpeg emits the first PCM.
+            limit = max(self.services.settings.radio_stabilize_seconds, 12.0)
+            waited = 0.0
+            while waited < limit:
+                await asyncio.sleep(0.5)
+                waited += 0.5
+                if not voice.is_connected():
+                    break
+                if not voice.is_playing() and waited >= self.services.settings.radio_stabilize_seconds:
+                    break
+            if voice.is_playing() and voice.is_connected():
+                return None
+            logger.warning("Media page did not stay up")
+            detail = source.failure_detail()
+            youtube = "youtu" in track.page_url
+            source.cleanup()
+            if detail.strip():
+                return lookup_failure_reason(detail, youtube=youtube)
+            return "Поток нашёлся, но воспроизведение не началось. Проверьте ffmpeg и журнал бота."
+        except Exception as exc:
+            log_failure("Media playback", exc)
+            if source is not None:
+                source.cleanup()
+            if voice.is_playing():
+                voice.stop()
+            return f"Не удалось начать воспроизведение: {public_failure_reason(exc)}"
+
     async def _play_once(
         self,
         voice: Any,
@@ -336,14 +369,6 @@ class VoiceFeature(Feature):
             if voice.is_playing():
                 voice.stop()
             return False
-
-
-def _stream_options(track: ResolvedTrack) -> dict[str, str]:
-    before = STABLE_FFMPEG["before_options"]
-    if track.headers:
-        packed = "".join(f"{key}: {value}\r\n" for key, value in track.headers.items())
-        before = f"{before} -headers {shlex.quote(packed)}"
-    return {"before_options": before, "options": STABLE_FFMPEG["options"]}
 
 
 def _ffmpeg_source(url: str, options: dict[str, str], *, opus: bool) -> discord.AudioSource:

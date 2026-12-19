@@ -61,6 +61,7 @@ class Settings:
     crypto_cache_seconds: int = 60
     radio_stabilize_seconds: float = 4.0
     radio_stop_seconds: float = 2.0
+    youtube_cookies: Path | None = None
     enable_background_tasks: bool = True
 
     def __repr__(self) -> str:
@@ -69,6 +70,7 @@ class Settings:
             f"prefix={self.command_prefix!r}, "
             f"timezone={self.timezone!r}, "
             f"data_path={str(self.data_path)!r}, "
+            f"youtube_cookies={self.youtube_cookies is not None!r}, "
             "secrets=hidden)"
         )
 
@@ -91,4 +93,12 @@ class Settings:
             crypto_cache_seconds=_int("CRYPTO_CACHE_SECONDS", 60, 1),
             radio_stabilize_seconds=_float("RADIO_STABILIZE_SECONDS", 4.0, 0.0),
             radio_stop_seconds=_float("RADIO_STOP_SECONDS", 2.0, 0.0),
+            youtube_cookies=_cookie_path(),
         )
+
+
+def _cookie_path() -> Path | None:
+    raw = _optional("YOUTUBE_COOKIES")
+    if raw is None:
+        return None
+    return Path(raw)

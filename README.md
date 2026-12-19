@@ -10,7 +10,8 @@
 - Токен приложения Discord и включённые intents **Message Content** и **Server Members** в [портале разработчика](https://discord.com/developers/applications). Второй нужен журналу: без него Discord не присылает вход, выход и смену ника или ролей
 - Для `!погода` — ключ OpenWeatherMap
 - Для `!twitch` — `TWITCH_CLIENT_ID` и `TWITCH_CLIENT_SECRET` приложения на [dev.twitch.tv](https://dev.twitch.tv/console)
-- Для радио и `!play` — `ffmpeg` в `PATH`. Пакеты `PyNaCl` и `davey` ставятся вместе с зависимостями: без `davey` discord.py 2.7 не поднимает голос. Нужен `davey` 0.1.7 и строго ниже 0.2: с `davey` 0.2 discord.py 2.7.1 заходит в канал и молчит. Для ссылок и поиска нужен `yt-dlp` из `requirements.txt`
+- Для радио и `!play` — `ffmpeg` в `PATH`. Пакеты `PyNaCl` и `davey` ставятся вместе с зависимостями: без `davey` discord.py 2.7 не поднимает голос. Нужен `davey` 0.1.7 и строго ниже 0.2: с `davey` 0.2 discord.py 2.7.1 заходит в канал и молчит
+- Для ссылок и поиска YouTube: пакет `yt-dlp[default]` из `requirements.txt` (в нём скрипты `yt-dlp-ejs`), Deno 2.3 или новее в `PATH` процесса, исходящий HTTPS. На VPS Deno ставит выкладка в каталог бота `.deno/bin`. Домашний Deno служба не видит: у unit включены `ProtectHome` и свой `PATH`. С адреса датацентра YouTube часто отвечает «Sign in to confirm you’re not a bot». Тогда на сервер кладут Netscape-файл cookies экспортированной сессии браузера и путь в `YOUTUBE_COOKIES`. Файл не коммитят и не присылают в чат. Без cookies поиск по названию может уйти на SoundCloud, а прямая ссылка YouTube не заиграет
 
 Права бота на сервере: View Channels, Send Messages, Embed Links, Read Message History, Add Reactions, Connect, Speak.
 
@@ -40,9 +41,10 @@ cp .env.example .env
 | `CRYPTO_CACHE_SECONDS` | нет | Кэш котировок, по умолчанию `60` |
 | `RADIO_STABILIZE_SECONDS` | нет | Ожидание, пока поток заиграет, по умолчанию `4` |
 | `RADIO_STOP_SECONDS` | нет | Пауза после остановки FFmpeg, по умолчанию `2` |
+| `YOUTUBE_COOKIES` | нет | Путь к Netscape `cookies.txt` для YouTube. Файл только на сервере, режим `600` |
 | `LOG_LEVEL` | нет | Уровень логов, по умолчанию `INFO` |
 
-В git не входят `.env`, каталог состояния `data/` и виртуальное окружение (`.venv/`, `venv/`). Остальной список — в `.gitignore`. Подписки Twitch, список каналов и настройки журнала, включая то, что меняет `!панель` (`!panel`, `!настройки`), сохраняются в `data/state.json` между перезапусками.
+В git не входят `.env`, каталог состояния `data/`, виртуальное окружение (`.venv/`, `venv/`), Deno в `.deno/` и файл `youtube-cookies.txt`. Остальной список — в `.gitignore`. Подписки Twitch, список каналов и настройки журнала, включая то, что меняет `!панель` (`!panel`, `!настройки`), сохраняются в `data/state.json` между перезапусками.
 
 Пустой `DISCORD_TOKEN` останавливает процесс с кодом 1. Неизвестная `TIMEZONE` или нечисловой интервал дают код 2 и сообщение в лог, без частичного старта. Не логируйте токен, query-параметр `appid` и заголовок `Authorization`.
 
@@ -58,7 +60,7 @@ python -m ebilbot
 
 Процесс один. Unit лежит в `deploy/ebilbot.service`. В нём заглушки `@APP_USER@`, `@APP_GROUP@` и `@APP_DIR@`: `WorkingDirectory` — каталог бота, `ExecStart` — `python` из `.venv` с `-m ebilbot`, `EnvironmentFile` — файл `.env` вне git. Пользователь из `User=` должен иметь право записи в `data/`.
 
-Логи процесса пишутся в stderr. Уровень задаёт `LOG_LEVEL` (по умолчанию `INFO`). Служба отправляет stdout и stderr в журнал.
+Логи процесса пишутся в stderr. Уровень задаёт `LOG_LEVEL` (по умолчанию `INFO`). Служба отправляет stdout и stderr в журнал. `PATH` службы включает `@APP_DIR@/.deno/bin`, чтобы процесс видел Deno.
 
 Ручная установка: сначала замените заглушки, затем:
 
@@ -71,7 +73,7 @@ systemctl start ebilbot
 
 На VPS те же заглушки подставляет `.github/workflows/deploy.yml` и сам ставит unit в `/opt/ebilbot`. Подготовка сервера и секреты SSH — в [docs/deploy.md](docs/deploy.md).
 
-Журнал: `journalctl -u ebilbot -e`. Сбой любой команды пишется туда (`Command <имя> failed: <тип>` и traceback), а в чат уходит общее сообщение об ошибке, без текста исключения. Если перезапуски упёрлись в лимит (`result resources`, «Start request repeated too quickly»), сброс: `systemctl reset-failed ebilbot`.
+Журнал: `journalctl -u ebilbot -e`. Сбой любой команды пишется туда (`Command <имя> failed: <тип>` и traceback). В чат уходит фраза об ошибке и короткая причина: тип исключения и очищенный текст, без URL и без секретов. Если перезапуски упёрлись в лимит (`result resources`, «Start request repeated too quickly»), сброс: `systemctl reset-failed ebilbot`.
 
 Каталог `data/` должен быть доступен на запись пользователю, под которым запущен процесс. Файл можно удалить: бот начнёт с пустых подписок и разрешённых «всех каналов».
 
@@ -98,7 +100,7 @@ mypy
 | `!крипта btc eth` | Выбранные символы через CoinPaprika |
 | `!poll 100` | Случайное целое от 1 до указанного числа (максимум 1000000) |
 | `!join`, `!leave`, `!stop` | Зайти в голосовой канал автора, выйти, остановить звук |
-| `!play <ссылка или название>` | Включить трек или ролик. Ссылка только с YouTube, SoundCloud, Bandcamp, Vimeo или Twitch. Название ищется на YouTube, при отказе YouTube — на SoundCloud |
+| `!play <ссылка или название>` | Включить трек или ролик. Ссылка только с YouTube, SoundCloud, Bandcamp, Vimeo или Twitch. Ссылку в угловых скобках Discord бот принимает. Название ищется на YouTube, при отказе YouTube — на SoundCloud. Звук идёт через `yt-dlp` в `ffmpeg`, без прямой загрузки CDN-ссылки |
 | `!radio` | Первая доступная станция из DFM, Europa Plus, Radio Record |
 | `!radio_select` | Список станций или запуск одной: `dfm`, `europa`, `record`, `bluford`, `mayak` |
 | `!radio_simple`, `!radio_fix` | DFM без перебора и Radio Record через Opus |

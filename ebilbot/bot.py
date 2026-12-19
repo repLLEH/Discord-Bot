@@ -12,11 +12,12 @@ from discord.ext import commands
 
 from ebilbot.access import command_allowed
 from ebilbot.command_guard import log_failure, safe_reply
+from ebilbot.domain.failures import command_failure_text
 from ebilbot.domain.cleanup import should_cleanup_bot_message
 from ebilbot.config import Settings
 from ebilbot.features import discover_features
 from ebilbot.http_client import AiohttpHttpClient
-from ebilbot.phrases import BAD_ARGS, ERROR, GUILD_ONLY, MISSING_ARGS, NO_ADMIN, READY, UNKNOWN
+from ebilbot.phrases import BAD_ARGS, GUILD_ONLY, MISSING_ARGS, NO_ADMIN, READY, UNKNOWN
 from ebilbot.registry import registry
 from ebilbot.services import Services, build_services
 
@@ -92,7 +93,7 @@ class EbilBot(commands.Bot):
         name = _logged_command_name(context)
         if isinstance(error, commands.CommandInvokeError):
             log_failure(f"Command {name}", error.original)
-            await safe_reply(context, ERROR, command_name=name)
+            await safe_reply(context, command_failure_text(error.original), command_name=name)
             return
         if isinstance(error, commands.CommandNotFound):
             logger.info("Unknown command")
@@ -118,7 +119,7 @@ class EbilBot(commands.Bot):
             logger.info("Command %s rejected: %s", name, type(error).__name__)
             return
         log_failure(f"Command {name}", error)
-        await safe_reply(context, ERROR, command_name=name)
+        await safe_reply(context, command_failure_text(error), command_name=name)
 
     def _allowed(self, context: commands.Context[Any]) -> bool:
         if self.services is None:

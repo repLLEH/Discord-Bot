@@ -18,13 +18,17 @@ def test_settings_repr_hides_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENWEATHER_API_KEY", "weather-secret")
     monkeypatch.setenv("TWITCH_CLIENT_SECRET", "twitch-secret")
     monkeypatch.setenv("TIMEZONE", "Europe/Minsk")
+    monkeypatch.setenv("YOUTUBE_COOKIES", "/opt/ebilbot/youtube-cookies.txt")
     settings = Settings.from_env()
     text = repr(settings)
     assert "super-secret-token" not in text
     assert "weather-secret" not in text
     assert "twitch-secret" not in text
+    assert "youtube-cookies.txt" not in text
     assert settings.discord_token == "super-secret-token"
     assert settings.timezone == "Europe/Minsk"
+    assert settings.youtube_cookies is not None
+    assert settings.youtube_cookies.name == "youtube-cookies.txt"
 
 
 def test_settings_reject_unknown_timezone(monkeypatch: pytest.MonkeyPatch) -> None:
