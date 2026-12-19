@@ -1,8 +1,8 @@
 """Catch command failures so one bad callback cannot stop the process.
 
 Every ``Feature`` command is wrapped when the cog is created. The wrapper logs
-the exception type and traceback, then replies with ``phrases.ERROR``. A failed
-reply is logged and swallowed: Discord errors must not escape the handler.
+the exception type and traceback, then replies with the sanitized reason.
+A failed reply is logged and swallowed: Discord errors must not escape the handler.
 ``CommandError`` still propagates so missing arguments and permission checks
 reach ``EbilBot.on_command_error``.
 """
@@ -15,6 +15,7 @@ from typing import Any
 
 from discord.ext import commands
 
+from ebilbot.domain.failures import command_failure_text
 from ebilbot.phrases import ERROR
 
 logger = logging.getLogger(__name__)
@@ -106,7 +107,7 @@ def _guard_command(command: commands.Command[Any, ..., Any]) -> None:
             log_failure(f"Command {qualified_name}", exc)
             ctx = _find_context(args)
             if ctx is not None:
-                await safe_reply(ctx, ERROR, command_name=qualified_name)
+                await safe_reply(ctx, command_failure_text(exc), command_name=qualified_name)
             return None
 
     setattr(guarded, _GUARDED, True)
@@ -149,18 +150,18 @@ def guard_interaction(
         except Exception as exc:
             guild_id = getattr(interaction, "guild_id", None)
             log_failure(f"Settings panel action guild={guild_id}", exc)
-            await _reply_interaction(interaction)
+            await _reply_interaction(interaction, command_failure_text(exc))
 
     setattr(guarded, _GUARDED, True)
     return guarded
 
 
-async def _reply_interaction(interaction: Any) -> None:
+async def _reply_interaction(interaction: Any, text: str = ERROR) -> None:
     try:
         response = interaction.response
         if response.is_done():
-            await interaction.followup.send(ERROR, ephemeral=True)
+            await interaction.followup.send(text, ephemeral=True)
             return
-        await response.send_message(ERROR, ephemeral=True)
+        await response.send_message(text, ephemeral=True)
     except Exception as exc:
         logger.error("Settings panel failed to reply: %s", type(exc).__name__)

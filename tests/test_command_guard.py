@@ -11,7 +11,8 @@ from discord.ext import commands
 from ebilbot.bot import EbilBot
 from ebilbot.command_guard import is_guarded
 from ebilbot.config import Settings
-from ebilbot.phrases import BAD_ARGS, ERROR, WEATHER_ERROR
+from ebilbot.domain.failures import command_failure_text
+from ebilbot.phrases import BAD_ARGS, WEATHER_ERROR
 from ebilbot.registry import Feature, FeatureRegistry
 from ebilbot.services import build_services
 from tests.conftest import make_settings
@@ -50,8 +51,8 @@ async def test_command_exception_replies_and_logs_the_type(tmp_path: Any, caplog
     ctx = FakeCtx()
     with caplog.at_level(logging.ERROR):
         await cog.boom(ctx)
-    assert ctx.messages[0]["content"] == ERROR
-    assert "clock broke" not in ctx.messages[0]["content"]
+    assert ctx.messages[0]["content"] == command_failure_text(RuntimeError("clock broke"))
+    assert "clock broke" in ctx.messages[0]["content"]
     assert "Command бум failed: RuntimeError" in caplog.text
     assert settings.discord_token not in caplog.text
     assert settings.discord_token not in ctx.messages[0]["content"]
@@ -93,7 +94,7 @@ async def test_command_error_handler_replies_without_raising(harness: Any, caplo
         await harness.bot.on_command_error(dead, commands.CommandInvokeError(RuntimeError("hidden")))
     assert "Command poll failed: RuntimeError" in caplog.text
     assert "Command poll failed to reply: OSError" in caplog.text
-    assert "hidden" not in "".join(message.get("content") or "" for message in dead.messages)
+    assert dead.messages == []
 
 
 async def test_weather_keeps_its_own_error_text(harness: Any, caplog: Any) -> None:
@@ -150,7 +151,7 @@ async def test_panel_action_failure_replies(harness: Any, caplog: Any, monkeypat
     interaction = _Interaction()
     with caplog.at_level(logging.ERROR):
         await panel.handle(interaction, "ebil:audit:reset", ())
-    assert interaction.response.messages == [ERROR]
+    assert interaction.response.messages == [command_failure_text(RuntimeError("panel broke"))]
     assert "Settings panel action guild=3 failed: RuntimeError" in caplog.text
-    assert "panel broke" not in interaction.response.messages[0]
+    assert "panel broke" in interaction.response.messages[0]
     assert harness.bot.settings.discord_token not in caplog.text

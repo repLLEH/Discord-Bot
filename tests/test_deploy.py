@@ -142,6 +142,7 @@ def test_render_fills_unit_placeholders() -> None:
     assert "ExecStart=/opt/ebilbot/.venv/bin/python -m ebilbot" in result.stdout
     assert "EnvironmentFile=/opt/ebilbot/.env" in result.stdout
     assert "ReadWritePaths=/opt/ebilbot/data" in result.stdout
+    assert "Environment=PATH=/opt/ebilbot/.deno/bin:" in result.stdout
     assert "StandardOutput=journal" in result.stdout
     assert "StartLimitIntervalSec=300" in result.stdout
     assert "@APP_" not in result.stdout
@@ -353,6 +354,8 @@ def test_deploy_workflow_stays_off_pull_requests_and_bot_secrets() -> None:
     push = PUSH.read_text(encoding="utf-8")
     assert "--exclude '.env'" in push
     assert "--exclude 'data/'" in push
+    assert "--exclude '.deno/'" in push
+    assert "--exclude 'youtube-cookies.txt'" in push
     assert "--delete-excluded" not in push
 
 

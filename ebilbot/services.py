@@ -36,5 +36,5 @@ def build_services(settings: Settings, http: HttpClient) -> Services:
         weather=WeatherClient(http, settings.openweather_api_key),
         crypto=CryptoClient(http, cache, quote_ttl=float(settings.crypto_cache_seconds)),
         twitch=TwitchClient(http, settings.twitch_client_id, settings.twitch_client_secret),
-        media=YtDlpResolver(),
+        media=YtDlpResolver(settings.youtube_cookies),
     )
