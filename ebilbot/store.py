@@ -11,6 +11,7 @@ from typing import Any
 
 from ebilbot.domain.audit import KNOWN_EVENT_KEYS
 from ebilbot.domain.player import DEFAULT_VOLUME, clamp_volume
+from ebilbot.domain.radio import ROTATION, STATION_INDEX, Station
 from ebilbot.domain.twitch import default_twitch_message
 
 logger = logging.getLogger(__name__)
@@ -288,6 +289,23 @@ class StateStore:
         self._drop_if_empty(guild_id)
         self.save()
 
+    def radio_rotation(self, guild_id: int) -> tuple[Station, ...]:
+        """First station, then backups. Never read stream URLs from saved state."""
+        raw = self._read(guild_id).get("radio_rotation")
+        if not isinstance(raw, list):
+            return ROTATION
+        keys = dict.fromkeys(key for key in raw if isinstance(key, str) and key in STATION_INDEX)
+        return tuple(STATION_INDEX[key] for key in keys) or ROTATION
+
+    def set_radio_rotation(self, guild_id: int, stations: tuple[Station, ...]) -> None:
+        guild = self._edit(guild_id)
+        if not stations or stations == ROTATION:
+            guild.pop("radio_rotation", None)
+        else:
+            guild["radio_rotation"] = [station.key for station in stations]
+        self._drop_if_empty(guild_id)
+        self.save()
+
     def cleanup_settings(self, guild_id: int) -> CleanupSettings:
         raw = self._read(guild_id).get("cleanup")
         if not isinstance(raw, dict):
@@ -367,6 +385,7 @@ class StateStore:
             and not guild.get("audit")
             and not guild.get("system_channel_id")
             and not guild.get("radio_channel_id")
+            and not guild.get("radio_rotation")
             and not guild.get("cleanup")
             and guild.get("player_volume") is None
         ):

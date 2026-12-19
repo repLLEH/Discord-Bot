@@ -17,6 +17,9 @@ CONTROL_QUIETER = "ebil:player:quieter"
 CONTROL_LOUDER = "ebil:player:louder"
 CONTROL_QUEUE = "ebil:player:queue"
 CONTROL_SHUFFLE = "ebil:player:shuffle"
+CONTROL_STATION = "ebil:player:station"
+CONTROL_PREVIOUS_STATION = "ebil:player:previous_station"
+CONTROL_NEXT_STATION = "ebil:player:next_station"
 
 PLAYER_CONTROLS = frozenset(
     {
@@ -28,6 +31,9 @@ PLAYER_CONTROLS = frozenset(
         CONTROL_LOUDER,
         CONTROL_QUEUE,
         CONTROL_SHUFFLE,
+        CONTROL_STATION,
+        CONTROL_PREVIOUS_STATION,
+        CONTROL_NEXT_STATION,
     }
 )
 
@@ -52,6 +58,7 @@ class PlayerSnapshot:
     paused: bool
     playing: bool
     radio: bool
+    opus: bool = False
 
 
 @dataclass(frozen=True)
@@ -99,13 +106,25 @@ def player_buttons(snapshot: PlayerSnapshot) -> tuple[PlayerButton, ...]:
         if snapshot.paused
         else PlayerButton(CONTROL_PAUSE, "Пауза", "primary", 0)
     )
+    stop = PlayerButton(CONTROL_STOP, "Стоп", "danger", 0)
+    volume = (
+        PlayerButton(CONTROL_QUIETER, "Тише", "secondary", 1),
+        PlayerButton(CONTROL_LOUDER, "Громче", "secondary", 1),
+    )
+    if snapshot.radio:
+        return (
+            PlayerButton(CONTROL_PREVIOUS_STATION, "Предыдущая", "secondary", 0),
+            pause,
+            PlayerButton(CONTROL_NEXT_STATION, "Следующая", "secondary", 0),
+            stop,
+            *(() if snapshot.opus else volume),
+        )
     return (
         pause,
         PlayerButton(CONTROL_SKIP, "Дальше", "secondary", 0),
-        PlayerButton(CONTROL_STOP, "Стоп", "danger", 0),
+        stop,
         PlayerButton(CONTROL_QUEUE, "Очередь", "secondary", 0),
-        PlayerButton(CONTROL_QUIETER, "Тише", "secondary", 1),
-        PlayerButton(CONTROL_LOUDER, "Громче", "secondary", 1),
+        *volume,
         PlayerButton(CONTROL_SHUFFLE, "Перемешать", "secondary", 1),
     )
 
@@ -113,10 +132,10 @@ def player_buttons(snapshot: PlayerSnapshot) -> tuple[PlayerButton, ...]:
 def render_player_panel(snapshot: PlayerSnapshot, *, notice: str | None = None) -> PlayerPanelText:
     """Russian panel text for the current track, queue, and volume."""
 
-    if snapshot.radio:
-        status = "Сейчас играет радио."
-    elif snapshot.paused and snapshot.title:
+    if snapshot.paused and snapshot.title:
         status = f"Пауза: **{snapshot.title}**"
+    elif snapshot.radio and snapshot.title:
+        status = f"В эфире: **{snapshot.title}**"
     elif snapshot.playing and snapshot.title:
         status = f"Сейчас: **{snapshot.title}**"
     elif snapshot.title:
@@ -125,13 +144,13 @@ def render_player_panel(snapshot: PlayerSnapshot, *, notice: str | None = None) 
         status = "Сейчас ничего не играет."
     lines = [
         status,
-        f"В очереди: {snapshot.queued}.",
-        f"Громкость: {clamp_volume(snapshot.volume)}%.",
+        "Выберите станцию в меню или переключайте кнопками." if snapshot.radio else f"В очереди: {snapshot.queued}.",
+        "Opus: громкость задаёт станция." if snapshot.opus else f"Громкость: {clamp_volume(snapshot.volume)}%.",
         "Кнопки доступны тем, кто в голосовом канале бота.",
     ]
     if notice:
         lines.append(notice)
-    return PlayerPanelText("Плеер", "\n".join(lines))
+    return PlayerPanelText("📻 Радио" if snapshot.radio else "Плеер", "\n".join(lines))
 
 
 def volume_reply(percent: int) -> str:

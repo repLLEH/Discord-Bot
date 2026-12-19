@@ -22,11 +22,11 @@ from ebilbot.domain.radio import (
     DFM,
     OPUS_FFMPEG,
     OPUS_RECORD,
-    ROTATION,
     SELECTABLE,
     STABLE_FFMPEG,
     TEST_STATIONS,
     TEST_WAIT_SECONDS,
+    Station,
     resolve_station,
 )
 from ebilbot.integrations.media import CollectedTracks, PipedTrack, ResolvedTrack
@@ -44,7 +44,7 @@ class GuildPlayback:
     announce_channel_id: int | None = None
     generation: int = 0
     idle_task: asyncio.Task[None] | None = None
-    radio: bool = False
+    radio: Station | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     panel_message: Any = None
 
@@ -109,7 +109,7 @@ class VoiceFeature(Feature):
         self._cancel_idle(session)
         session.generation += 1
         session.queue.clear_all()
-        session.radio = False
+        session.radio = None
         session.panel_message = None
         await voice.disconnect(force=False)
         await ctx.reply("✅ Отключился от голосового канала")
@@ -125,7 +125,7 @@ class VoiceFeature(Feature):
             return
         session.generation += 1
         session.queue.clear_all()
-        session.radio = False
+        session.radio = None
         if _is_voice_client(voice) and _voice_busy(voice):
             voice.stop()
         self._arm_idle(ctx, session)
@@ -154,7 +154,7 @@ class VoiceFeature(Feature):
         async with session.lock:
             if session.radio:
                 await self._halt(voice)
-                session.radio = False
+                session.radio = None
                 session.queue.clear_all()
             busy = _voice_busy(voice) or session.queue.current is not None
             added, dropped = session.queue.enqueue(collected.tracks)
@@ -261,7 +261,7 @@ class VoiceFeature(Feature):
     async def now_playing(self, ctx: commands.Context[Any]) -> None:
         session = self._session(ctx)
         if session.radio:
-            await ctx.reply("📻 Сейчас играет радио.")
+            await ctx.reply(f"📻 Радио: **{session.radio.name}**.")
             return
         current = session.queue.current
         if current is None:
@@ -299,117 +299,61 @@ class VoiceFeature(Feature):
         await ctx.reply("▶️ Продолжаю.")
         await self.refresh_player_panel(0 if ctx.guild is None else ctx.guild.id)
 
-    @commands.command(name="radio", aliases=["радио"], brief="включить первую доступную станцию")
+    @commands.command(name="radio", aliases=["радио"], brief="радио по настройкам сервера или названию станции")
     @commands.guild_only()
-    async def radio(self, ctx: commands.Context[Any]) -> None:
-        voice = await self._ensure_playback(ctx)
-        if voice is None:
-            return
-        status = await ctx.send("🔄 Ищу рабочую радиостанцию...")
-        for station in ROTATION:
-            await status.edit(content=f"🔄 Пробую **{station.name}**...")
-            playing = await self._attempt(voice, station.url, STABLE_FFMPEG, station.name)
-            if playing:
-                embed = discord.Embed(
-                    title="📻 Радио включено!",
-                    description=f"**{station.name}**\n{station.description}",
-                    color=0x00FF00,
-                )
-                embed.add_field(name="Статус", value="🔴 В эфире", inline=True)
-                embed.add_field(name="Качество", value="Высокое", inline=True)
-                embed.add_field(name="Команды", value="`!stop` — остановить", inline=True)
-                await status.edit(content="", embed=embed)
-                return
-        session = self._session(ctx)
-        session.radio = False
-        self._arm_idle(ctx, session)
-        await status.edit(
-            content=(
-                "❌ Станции не заиграли. Проверьте, что на сервере есть `ffmpeg` "
-                "и бот может открыть поток. Если бот в канале, но тишина — "
-                "нужно право Speak и исходящий UDP до Discord."
-            )
-        )
+    async def radio(self, ctx: commands.Context[Any], *, station_name: str | None = None) -> None:
+        assert ctx.guild is not None
+        if station_name:
+            await self._play_named_station(ctx, station_name)
+        else:
+            await self._start_radio(ctx, self.services.store.radio_rotation(ctx.guild.id))
 
     @commands.command(name="radio_simple", aliases=["радио_простое"], brief="включить DFM без перебора станций")
     @commands.guild_only()
     async def radio_simple(self, ctx: commands.Context[Any]) -> None:
-        voice = await self._ensure_playback(ctx)
-        if voice is None:
-            return
-        await ctx.send("🔄 Подключаюсь к DFM (упрощенный режим)...")
-        playing = await self._attempt(voice, DFM.url, STABLE_FFMPEG, "DFM")
-        if not playing:
-            session = self._session(ctx)
-            session.radio = False
-            self._arm_idle(ctx, session)
-            await ctx.reply("❌ Не удалось запустить DFM. Попробуйте `!radio_select dfm`")
-            return
-        embed = discord.Embed(title="📻 DFM включено!", description="**DFM** — Танцевальная музыка", color=0x00FF00)
-        embed.add_field(name="Режим", value="Упрощенный", inline=True)
-        embed.add_field(name="Статус", value="🔴 Играет", inline=True)
-        await ctx.reply(embed=embed)
+        await self._start_radio(ctx, (DFM,))
 
     @commands.command(name="radio_select", aliases=["радио_выбор"], brief="список станций или запуск одной из них")
     @commands.guild_only()
-    async def radio_select(self, ctx: commands.Context[Any], station_name: str | None = None) -> None:
+    async def radio_select(self, ctx: commands.Context[Any], *, station_name: str | None = None) -> None:
         if not station_name:
-            await ctx.reply(embed=_catalog_embed())
+            await ctx.reply(embed=_catalog_embed(self.services.settings.command_prefix))
             return
+        await self._play_named_station(ctx, station_name)
+
+    async def _play_named_station(self, ctx: commands.Context[Any], station_name: str) -> None:
         station = resolve_station(station_name)
         if station is None:
-            await ctx.reply(
-                f"❌ Станция '{station_name}' не найдена. Используйте `!radio_select` для списка станций."
-            )
+            prefix = self.services.settings.command_prefix
+            await ctx.reply(f"❌ Станция не найдена. Список станций: `{prefix}радио_выбор`.")
             return
-        voice = await self._ensure_playback(ctx)
-        if voice is None:
-            return
-        status = await ctx.send(f"🔄 Подключаюсь к **{station.name}**...")
-        playing = await self._attempt(voice, station.url, STABLE_FFMPEG, station.name)
-        if not playing:
-            session = self._session(ctx)
-            session.radio = False
-            self._arm_idle(ctx, session)
-            await status.edit(content=f"❌ Не удалось подключиться к **{station.name}**. Попробуйте другую станцию.")
-            return
-        embed = discord.Embed(
-            title=f"{station.emoji} {station.name} включено!",
-            description=station.description,
-            color=0x00FF00,
-        )
-        embed.add_field(name="Статус", value="🔴 В эфире", inline=True)
-        embed.add_field(name="Команды", value="`!stop` — остановить\n`!radio_select` — сменить", inline=True)
-        embed.add_field(name="URL", value=f"`{station.url}`", inline=False)
-        await status.edit(content="", embed=embed)
+        await self._start_radio(ctx, (station,))
 
     @commands.command(name="radio_fix", aliases=["радио_фикс"], brief="включить Radio Record через Opus")
     @commands.guild_only()
     async def radio_fix(self, ctx: commands.Context[Any]) -> None:
-        voice = await self._ensure_playback(ctx)
+        await self._start_radio(ctx, (OPUS_RECORD,))
+
+    async def _start_radio(self, ctx: commands.Context[Any], stations: tuple[Station, ...]) -> None:
+        assert ctx.guild is not None
+        voice = await self._ensure_voice(ctx)
         if voice is None:
             return
-        await ctx.send("🔄 Пробую Opus кодек...")
-        playing = await self._attempt(voice, OPUS_RECORD.url, OPUS_FFMPEG, "Radio Record")
-        if not playing:
-            session = self._session(ctx)
-            session.radio = False
-            self._arm_idle(ctx, session)
-            await ctx.reply("❌ Opus кодек тоже не работает. Проверьте настройки FFmpeg.")
+        status = await ctx.send(f"🔄 Подключаюсь к **{stations[0].name}**...")
+        self._session(ctx).announce_channel_id = ctx.channel.id
+        error = await self.tune_radio(ctx.guild.id, voice, stations, status=status)
+        if error:
+            await status.edit(content=error)
+            await self.refresh_player_panel(ctx.guild.id)
             return
-        embed = discord.Embed(
-            title="📻 Радио включено! (Opus)",
-            description="Воспроизводится: **Radio Record**",
-            color=0x00FF00,
-        )
-        embed.add_field(name="Кодек", value="Opus", inline=True)
-        embed.add_field(name="Статус", value="🔴 В эфире", inline=True)
-        await ctx.reply(embed=embed)
+        from ebilbot.features.player_panel import show_player_panel
+
+        await show_player_panel(ctx, self, status)
 
     @commands.command(name="radio_debug", aliases=["радио_дебуг"], brief="перебрать настройки FFmpeg")
     @commands.guild_only()
     async def radio_debug(self, ctx: commands.Context[Any]) -> None:
-        voice = await self._ensure_playback(ctx)
+        voice = await self._ensure_playback(ctx, OPUS_RECORD)
         if voice is None:
             return
         embed = discord.Embed(title="🔧 Диагностика радио", color=0x0099FF)
@@ -433,17 +377,18 @@ class VoiceFeature(Feature):
         await ctx.reply(embed=embed)
         if not _voice_busy(voice):
             session = self._session(ctx)
-            session.radio = False
+            session.radio = None
             self._arm_idle(ctx, session)
 
     @commands.command(name="radio_test", aliases=["радио_тест"], brief="проверить тестовые потоки")
     @commands.guild_only()
     async def radio_test(self, ctx: commands.Context[Any]) -> None:
-        voice = await self._ensure_playback(ctx)
+        voice = await self._ensure_playback(ctx, TEST_STATIONS[0])
         if voice is None:
             return
         embed = discord.Embed(title="🔧 Тест радиостанций", color=0x0099FF)
         for station in TEST_STATIONS:
+            self._session(ctx).radio = station
             await self._halt(voice)
             try:
                 source = _with_volume(
@@ -467,7 +412,7 @@ class VoiceFeature(Feature):
         await ctx.reply(embed=embed)
         if not _voice_busy(voice):
             session = self._session(ctx)
-            session.radio = False
+            session.radio = None
             self._arm_idle(ctx, session)
 
     async def _ensure_voice(self, ctx: commands.Context[Any]) -> Any:
@@ -502,14 +447,14 @@ class VoiceFeature(Feature):
         self._cancel_idle(self._session(ctx))
         return voice
 
-    async def _ensure_playback(self, ctx: commands.Context[Any]) -> Any:
+    async def _ensure_playback(self, ctx: commands.Context[Any], station: Station) -> Any:
         voice = await self._ensure_voice(ctx)
         if voice is None:
             return None
         session = self._session(ctx)
         session.generation += 1
         session.queue.clear_all()
-        session.radio = True
+        session.radio = station
         session.announce_channel_id = ctx.channel.id
         await self._halt(voice)
         return voice
@@ -519,28 +464,50 @@ class VoiceFeature(Feature):
             voice.stop()
             await asyncio.sleep(self.services.settings.radio_stop_seconds)
 
-    async def _attempt(
+    async def tune_radio(
         self,
+        guild_id: int,
         voice: Any,
-        url: str,
-        options: dict[str, str],
-        label: str,
-    ) -> bool:
-        await self._halt(voice)
-        try:
-            if await self._play_once(voice, url, options, label, opus=True):
-                return True
-            await self._halt(voice)
-            if await self._play_once(voice, url, options, label, opus=False):
-                return True
-            logger.warning("Radio stream %s did not stay up", label)
-            return False
-        except Exception as exc:
-            log_failure(f"Playback {label}", exc)
-            if voice.is_playing():
-                voice.stop()
-            await asyncio.sleep(self.services.settings.radio_stop_seconds)
-            return False
+        stations: tuple[Station, ...],
+        *,
+        status: discord.Message | None = None,
+    ) -> str | None:
+        """A command starts radio; a panel may only retune an existing radio session."""
+        session = self.session_for(guild_id)
+        if session.lock.locked():
+            return "Подождите, пока закончится переключение."
+        if status is None and session.radio is None:
+            return "Радио уже выключено."
+        async with session.lock:
+            self._cancel_idle(session)
+            session.generation += 1
+            generation = session.generation
+            session.queue.clear_all()
+            for i, station in enumerate(stations):
+                session.radio = station
+                if i and status is not None:
+                    await status.edit(content=f"🔄 Пробую **{station.name}**...")
+                # Opus bypasses volume control. Don't silently unmute a quiet or muted server.
+                modes: tuple[bool, ...] = (False,)
+                if station == OPUS_RECORD:
+                    modes = (True, False)
+                elif self.services.store.player_volume(guild_id) == 100:
+                    modes = (False, True)
+                for opus in modes:
+                    await self._halt(voice)
+                    if generation != session.generation:
+                        return "Переключение отменено."
+                    options = OPUS_FFMPEG if opus else STABLE_FFMPEG
+                    playing = await self._play_once(voice, station.url, options, station.name, opus=opus)
+                    if generation != session.generation:
+                        return "Переключение отменено."
+                    if playing:
+                        return None
+            session.radio = None
+            self._arm_idle_guild(guild_id, session, voice)
+            if len(stations) == 1:
+                return f"❌ Не удалось подключиться к **{stations[0].name}**. Попробуйте другую станцию."
+            return "❌ Станции не заиграли. Проверьте доступ к потокам и наличие FFmpeg на сервере."
 
     async def _start_next_locked(
         self,
@@ -626,6 +593,7 @@ class VoiceFeature(Feature):
         *,
         opus: bool,
     ) -> bool:
+        source: discord.AudioSource | None = None
         try:
             source = _ffmpeg_source(url, options, opus=opus)
             guild = getattr(voice, "guild", None)
@@ -634,10 +602,13 @@ class VoiceFeature(Feature):
                 _with_volume(source, self.services.store.player_volume(guild_id)),
                 after=self._radio_after(label),
             )
+            source = None  # The voice client owns cleanup after play() succeeds.
             await asyncio.sleep(self.services.settings.radio_stabilize_seconds)
-            return bool(voice.is_playing()) and bool(voice.is_connected())
+            return _voice_busy(voice) and bool(voice.is_connected())
         except Exception as exc:
             log_failure(f"Playback {label}", exc)
+            if source is not None:
+                source.cleanup()
             if voice.is_playing():
                 voice.stop()
             return False
@@ -795,7 +766,7 @@ class VoiceFeature(Feature):
             return "❌ Ничего не воспроизводится"
         session.generation += 1
         session.queue.clear_all()
-        session.radio = False
+        session.radio = None
         if _is_voice_client(voice) and _voice_busy(voice):
             voice.stop()
         self._arm_idle_guild(guild_id, session, voice)
@@ -1025,17 +996,17 @@ def _after(label: str) -> Any:
     return callback
 
 
-def _catalog_embed() -> discord.Embed:
+def _catalog_embed(prefix: str) -> discord.Embed:
     embed = discord.Embed(
         title="📻 Доступные радиостанции",
-        description="Выберите радиостанцию командой `!radio_select <название>`",
+        description=f"Введите `{prefix}радио <название>` или используйте короткую команду из списка.",
         color=0x0099FF,
     )
     for station in SELECTABLE:
         embed.add_field(
             name=f"{station.emoji} {station.name}",
-            value=f"`!radio_select {station.key}`\n{station.description}",
+            value=f"`{prefix}радио {station.key}`\n{station.description}",
             inline=True,
         )
-    embed.set_footer(text="Пример: !radio_select dfm")
+    embed.set_footer(text=f"Настройка станций для администратора: {prefix}панель радио")
     return embed

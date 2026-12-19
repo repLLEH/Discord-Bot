@@ -1,4 +1,4 @@
-"""Radio station catalog and FFmpeg presets from the reference bot."""
+"""Radio station catalog and FFmpeg presets."""
 
 from __future__ import annotations
 
@@ -41,9 +41,88 @@ SELECTABLE: tuple[Station, ...] = ROTATION + (
         "Новости и музыка",
         "📡",
     ),
+    Station(
+        "powerplay",
+        "J-Pop Powerplay",
+        "https://kathy.torontocast.com/powerplay",
+        "Новинки японской поп-музыки",
+        "🎧",
+    ),
+    Station(
+        "asiadream",
+        "Asia DREAM Radio",
+        "https://quincy.torontocast.com/JapanHits",
+        "Japan Hits — популярная музыка Японии",
+        "🇯🇵",
+    ),
+    Station(
+        "sakura",
+        "J-Pop Sakura",
+        "https://quincy.torontocast.com/SakuraN",
+        "Классика J-Pop",
+        "🌸",
+    ),
+    Station(
+        "kday",
+        "93.5 KDAY",
+        "https://playerservices.streamtheworld.com/api/livestream-redirect/KDAYFMAAC_SC",
+        "Хип-хоп Западного побережья США",
+        "🌴",
+    ),
+    Station(
+        "generations",
+        "Generations (Rap FR)",
+        "https://generationfm-rap.ice.infomaniak.ch/generationfm-rap-high.mp3",
+        "Французский рэп",
+        "🇫🇷",
+    ),
+    Station(
+        "181fm",
+        "181.FM (Old School Hip-Hop / R&B)",
+        "https://listen.181fm.com/181-oldschool_128k.mp3",
+        "Олдскульный хип-хоп и R&B",
+        "📼",
+    ),
+    Station(
+        "wefunk",
+        "WEFUNK Radio",
+        "https://s-09.wefunkradio.com:8443/wefunk64.mp3",
+        "Фанк, бум-бэп и андеграундный хип-хоп",
+        "🎷",
+    ),
+    Station(
+        "urban",
+        "Urbanradio.com",
+        "https://hydra.cdnstream.com/1536_128",
+        "Hip Hop & R&B из Атланты",
+        "🏙️",
+    ),
+    Station(
+        "jamfm",
+        "JAM FM",
+        "https://stream.jam.fm/jamfm-live/mp3-128/",
+        "Хип-хоп и R&B из Берлина",
+        "🎛️",
+    ),
+    Station(
+        "defjay",
+        "DEFJAY",
+        "https://icepool.silvacast.com/DEFJAY.mp3",
+        "Современный R&B",
+        "🎶",
+    ),
 )
 
 STATION_INDEX: dict[str, Station] = {station.key: station for station in SELECTABLE}
+_ALIASES = {
+    "asiadreamradiojapanhits": "asiadream",
+    "japanhits": "asiadream",
+    "urbanradio": "urban",
+    "urbanradiocomhiphoprb": "urban",
+    "jam": "jamfm",
+    "rapfr": "generations",
+    "oldschool": "181fm",
+}
 
 DFM = STATION_INDEX["dfm"]
 
@@ -116,5 +195,19 @@ DEBUG_WAIT_SECONDS = 5.0
 TEST_WAIT_SECONDS = 3.0
 
 
+def _normalized(text: str) -> str:
+    return "".join(char for char in text.casefold() if char.isalnum())
+
+
 def resolve_station(name: str) -> Station | None:
-    return STATION_INDEX.get(name.strip().lower())
+    """Match only catalog keys and station names, ignoring punctuation and case."""
+    key = _normalized(name)
+    return STATION_INDEX.get(_ALIASES.get(key, key)) or next(
+        (station for station in SELECTABLE if _normalized(station.name) == key), None
+    )
+
+
+def adjacent_station(current: Station, step: int) -> Station:
+    """Move through the catalog, treating the Opus preset as Radio Record."""
+    index = SELECTABLE.index(STATION_INDEX["record"] if current == OPUS_RECORD else current)
+    return SELECTABLE[(index + step) % len(SELECTABLE)]

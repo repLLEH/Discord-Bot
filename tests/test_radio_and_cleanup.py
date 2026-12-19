@@ -1,21 +1,40 @@
 """Radio playback guards, system channel, and bot-message cleanup."""
 
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, Mock
+
+import discord
+import pytest
 
 from ebilbot.domain.cleanup import should_cleanup_bot_message
 from ebilbot.domain.panel import (
     CONTROL_CLEANUP_OFF,
+    CONTROL_RADIO_BACKUPS,
     CONTROL_RADIO_CHANNEL,
+    CONTROL_RADIO_DEFAULTS,
+    CONTROL_RADIO_PRIMARY,
     CONTROL_SYSTEM_CHANNEL,
     SECTION_BOT,
+    SECTION_RADIO,
     apply_control,
     controls_for,
     render_panel,
     take_snapshot,
 )
-from ebilbot.domain.radio import STABLE_FFMPEG
+from ebilbot.domain.player import (
+    CONTROL_LOUDER,
+    CONTROL_NEXT_STATION,
+    CONTROL_PAUSE,
+    CONTROL_PREVIOUS_STATION,
+    CONTROL_QUIETER,
+    CONTROL_RESUME,
+    CONTROL_STATION,
+    CONTROL_STOP,
+)
+from ebilbot.domain.radio import ROTATION, SELECTABLE, STABLE_FFMPEG, STATION_INDEX, adjacent_station, resolve_station
 from ebilbot.store import StateStore
-from tests.fakes import FakeChannel, FakeCtx, FakeGuild
+from tests.fakes import FakeChannel, FakeCtx, FakeGuild, FakeVoice
 
 
 def test_cleanup_skips_panels_and_protected_channels() -> None:
@@ -67,6 +86,214 @@ def test_radio_ffmpeg_does_not_override_pcm_layout() -> None:
     assert "-bufsize" not in options
     assert "pcm_s16le" not in options
     assert "-rw_timeout" in options
+
+
+def test_catalog_keys_full_names_and_wraparound() -> None:
+    expected = {
+        "powerplay": "J-Pop Powerplay",
+        "asiadream": "Asia DREAM Radio",
+        "sakura": "J-Pop Sakura",
+        "kday": "93.5 KDAY",
+        "generations": "Generations (Rap FR)",
+        "181fm": "181.FM (Old School Hip-Hop / R&B)",
+        "wefunk": "WEFUNK Radio",
+        "urban": "Urbanradio.com",
+        "jamfm": "JAM FM",
+        "defjay": "DEFJAY",
+    }
+    for key, name in expected.items():
+        station = resolve_station(key)
+        assert station and station.name == name and station.url.startswith("https://")
+        assert resolve_station(name.swapcase()) == station
+    assert len({station.url for station in SELECTABLE}) == len(SELECTABLE) <= 25
+    assert adjacent_station(SELECTABLE[0], -1) == SELECTABLE[-1]
+    assert adjacent_station(SELECTABLE[-1], 1) == SELECTABLE[0]
+    assert resolve_station("https://example.org/audio") is None
+
+
+def test_radio_settings_persist_and_reset_per_guild(tmp_path: Any) -> None:
+    path = tmp_path / "state.json"
+    store = StateStore(path)
+    assert apply_control(store, 1, CONTROL_RADIO_PRIMARY, ("sakura",)).ok
+    assert apply_control(store, 1, CONTROL_RADIO_BACKUPS, ("defjay", "wefunk")).ok
+    assert not apply_control(store, 1, CONTROL_RADIO_PRIMARY, ("unknown",)).ok
+    assert not apply_control(store, 1, CONTROL_RADIO_BACKUPS, ("sakura",)).ok
+    store.set_radio_channel(1, None)
+    store = StateStore(path)
+    assert [s.key for s in store.radio_rotation(1)] == ["sakura", "wefunk", "defjay"]
+    assert store.radio_rotation(2) == ROTATION
+    assert apply_control(store, 1, CONTROL_RADIO_PRIMARY, ("wefunk",)).ok
+    assert [s.key for s in store.radio_rotation(1)] == ["wefunk", "defjay"]
+    assert apply_control(store, 1, CONTROL_RADIO_BACKUPS, ()).ok
+    assert StateStore(path).radio_rotation(1) == (STATION_INDEX["wefunk"],)
+    store.set_radio_channel(1, 5)
+    assert apply_control(store, 1, CONTROL_RADIO_DEFAULTS).ok
+    assert StateStore(path).radio_rotation(1) == ROTATION
+    assert store.radio_channel(1) == 5
+
+
+async def test_radio_settings_panel_and_admin_gate(harness: Any) -> None:
+    guild = FakeGuild(3)
+    ctx = FakeCtx(guild)
+    await harness.bot.get_command("панель")(ctx, section="радио")
+    view = ctx.messages[0]["view"]
+    assert view.section == SECTION_RADIO
+    assert "DFM" in ctx.messages[0]["embed"].description
+    items = {item.custom_id: item for item in view.children}
+    assert len(items[CONTROL_RADIO_PRIMARY].options) == len(SELECTABLE)
+    assert items[CONTROL_RADIO_BACKUPS].min_values == 0
+    assert [item.value for item in items[CONTROL_RADIO_BACKUPS].options if item.default] == ["europa", "record"]
+    interaction = _interaction(guild, ctx.channel, None)
+    await view.handle(interaction, CONTROL_RADIO_PRIMARY, ("sakura",))
+    interaction.response.send_message.assert_awaited_once()
+    assert harness.bot.services.store.radio_rotation(3) == ROTATION
+    interaction.user.guild_permissions.administrator = True
+    await view.handle(interaction, CONTROL_RADIO_PRIMARY, ("sakura",))
+    assert harness.bot.services.store.radio_rotation(3)[0].key == "sakura"
+    assert "J-Pop Sakura" in interaction.response.edit_message.await_args.kwargs["embed"].description
+
+
+def _interaction(guild: FakeGuild, channel: FakeChannel, voice_channel: FakeChannel | None) -> Any:
+    response = SimpleNamespace(send_message=AsyncMock(), edit_message=AsyncMock(), defer=AsyncMock())
+    response.is_done = lambda: response.defer.await_count > 0
+    user = SimpleNamespace(
+        voice=SimpleNamespace(channel=voice_channel),
+        guild_permissions=SimpleNamespace(administrator=False),
+    )
+    return SimpleNamespace(
+        user=user, channel=channel, guild=guild, guild_id=guild.id, response=response, message=None,
+        edit_original_response=AsyncMock(), followup=SimpleNamespace(send=AsyncMock()),
+    )
+
+
+@pytest.fixture
+def radio_ctx(harness: Any, monkeypatch: pytest.MonkeyPatch) -> FakeCtx:
+    guild = FakeGuild(7)
+    voice = FakeVoice()
+    voice.channel = FakeChannel(10, "music")
+    voice.guild = guild
+    guild.voice_client = voice
+    ctx = FakeCtx(guild)
+    ctx.voice_client = voice
+    monkeypatch.setattr(harness.bot, "get_guild", lambda guild_id: guild)
+    monkeypatch.setattr(harness.bot.get_cog("VoiceFeature"), "_ensure_voice", AsyncMock(return_value=voice))
+
+    def source(url: str, options: dict[str, str], *, opus: bool) -> Any:
+        return Mock(spec=discord.FFmpegOpusAudio if opus else discord.AudioSource, is_opus=lambda: opus)
+
+    monkeypatch.setattr("ebilbot.features.voice._ffmpeg_source", source)
+    return ctx
+
+
+async def test_radio_commands_use_backups_and_allow_one_off_selection(harness: Any, radio_ctx: Any) -> None:
+    store = harness.bot.services.store
+    cog = harness.bot.get_cog("VoiceFeature")
+    apply_control(store, 7, CONTROL_RADIO_PRIMARY, ("sakura",))
+    apply_control(store, 7, CONTROL_RADIO_BACKUPS, ("kday",))
+    store.set_player_volume(7, 50)
+    cog._play_once = AsyncMock(side_effect=[False, True, True])
+    await cog.radio(radio_ctx)
+    assert [call.args[1] for call in cog._play_once.await_args_list] == [
+        STATION_INDEX["sakura"].url, STATION_INDEX["kday"].url,
+    ]
+    assert "93.5 KDAY" in radio_ctx.messages[-1]["embed"].description
+    await cog.radio_select(radio_ctx, station_name="Asia DREAM Radio")
+    assert cog.session_for(7).radio == STATION_INDEX["asiadream"]
+    assert store.radio_rotation(7)[0].key == "sakura"
+    await cog.radio(radio_ctx, station_name="https://example.org/audio")
+    assert cog._play_once.await_count == 3
+    assert "не найдена" in radio_ctx.messages[-1]["content"]
+    await cog.radio_select(radio_ctx)
+    assert len(radio_ctx.messages[-1]["embed"].fields) == len(SELECTABLE)
+
+
+async def test_radio_panel_controls_and_access(harness: Any, radio_ctx: Any) -> None:
+    voice = radio_ctx.voice_client
+    cog = harness.bot.get_cog("VoiceFeature")
+    await harness.bot.get_command("радио")(radio_ctx, station_name="J-Pop Sakura")
+    view = radio_ctx.messages[-1]["view"]
+    items = {item.custom_id: item for item in view.children}
+    assert len(items[CONTROL_STATION].options) == len(SELECTABLE)
+    assert [item.value for item in items[CONTROL_STATION].options if item.default] == ["sakura"]
+    assert voice.is_playing() and isinstance(voice.source, discord.PCMVolumeTransformer)
+    outsider = _interaction(radio_ctx.guild, radio_ctx.channel, FakeChannel(11))
+    await view.handle(outsider, CONTROL_NEXT_STATION)
+    outsider.response.send_message.assert_awaited_once()
+    assert cog.session_for(7).radio.key == "sakura"
+    interaction = _interaction(radio_ctx.guild, radio_ctx.channel, voice.channel)
+    await items[CONTROL_PAUSE].callback(interaction)
+    assert voice.is_paused()
+    await view.handle(interaction, CONTROL_RESUME)
+    assert voice.is_playing()
+    await view.handle(interaction, CONTROL_QUIETER)
+    assert voice.source.volume == 0.9
+    await view.handle(interaction, CONTROL_NEXT_STATION)
+    assert cog.session_for(7).radio.key == "kday" and voice.source.volume == 0.9
+    await view.handle(interaction, CONTROL_PREVIOUS_STATION)
+    assert cog.session_for(7).radio.key == "sakura"
+    await view.handle(interaction, CONTROL_STATION, "wefunk")
+    assert cog.session_for(7).radio.key == "wefunk"
+    assert "WEFUNK Radio" in interaction.edit_original_response.await_args.kwargs["embed"].description
+    await view.handle(interaction, CONTROL_LOUDER)
+    assert voice.source.volume == 1
+    harness.bot.services.store.set_radio_channel(7, 999)
+    await view.handle(interaction, CONTROL_STOP)
+    assert voice.is_playing()
+    harness.bot.services.store.set_radio_channel(7, None)
+    await view.handle(interaction, CONTROL_STOP)
+    assert not voice.is_playing() and cog.session_for(7).radio is None
+    assert CONTROL_STATION not in {item.custom_id for item in view.children}
+    await cog.cog_unload()
+
+
+async def test_stop_during_radio_start_cancels_backups(harness: Any, radio_ctx: Any) -> None:
+    cog = harness.bot.get_cog("VoiceFeature")
+
+    async def stop_on_first(*args: Any, **kwargs: Any) -> bool:
+        cog.stop_current(7, radio_ctx.voice_client)
+        return False
+
+    cog._play_once = AsyncMock(side_effect=stop_on_first)
+    await cog.radio(radio_ctx)
+    cog._play_once.assert_awaited_once()
+    assert cog.session_for(7).radio is None
+    assert "отменено" in radio_ctx.messages[-1]["content"]
+    await cog.cog_unload()
+
+
+async def test_failed_station_switch_restores_audio_and_controls(harness: Any, radio_ctx: Any) -> None:
+    cog = harness.bot.get_cog("VoiceFeature")
+    await cog.radio(radio_ctx, station_name="wefunk")
+    view = radio_ctx.messages[-1]["view"]
+    interaction = _interaction(radio_ctx.guild, radio_ctx.channel, radio_ctx.voice_client.channel)
+    original = cog._play_once
+
+    async def fail_kday(voice: Any, url: str, *args: Any, **kwargs: Any) -> bool:
+        if url == STATION_INDEX["kday"].url:
+            return False
+        return await original(voice, url, *args, **kwargs)
+
+    cog._play_once = fail_kday
+    await view.handle(interaction, CONTROL_STATION, "kday")
+    assert cog.session_for(7).radio.key == "wefunk"
+    assert radio_ctx.voice_client.is_playing()
+    assert "Вернулся к WEFUNK Radio" in interaction.edit_original_response.await_args.kwargs["embed"].description
+
+
+async def test_reopened_opus_panel_rejects_stale_controls(harness: Any, radio_ctx: Any) -> None:
+    cog = harness.bot.get_cog("VoiceFeature")
+    await cog.radio_fix(radio_ctx)
+    old = radio_ctx.messages[-1]["view"]
+    assert CONTROL_QUIETER not in {item.custom_id for item in old.children}
+    await harness.bot.get_command("плеер")(radio_ctx)
+    new = radio_ctx.messages[-1]["view"]
+    interaction = _interaction(radio_ctx.guild, radio_ctx.channel, radio_ctx.voice_client.channel)
+    await old.handle(interaction, CONTROL_STOP)
+    assert "устарела" in interaction.response.send_message.await_args.args[0]
+    await old.on_timeout()
+    await new.handle(interaction, CONTROL_NEXT_STATION)
+    assert cog.session_for(7).radio.key == "bluford"
+    assert CONTROL_QUIETER in {item.custom_id for item in new.children}
 
 
 def test_panel_sets_system_and_radio_channels(tmp_path: Any) -> None:
