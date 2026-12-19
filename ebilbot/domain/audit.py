@@ -113,6 +113,23 @@ def parse_channel_id(raw: str) -> int | None:
     return None
 
 
+def parse_user_id(raw: str) -> int | None:
+    """Accept a numeric id or a ``<@id>`` / ``<@!id>`` mention."""
+    text = raw.strip()
+    if text.startswith("<@") and text.endswith(">") and len(text) > 3:
+        text = text[2:-1]
+        if text.startswith("!"):
+            text = text[1:]
+    if text.isdigit() and int(text) > 0:
+        return int(text)
+    return None
+
+
+def user_is_ignored(ignored: Collection[int], user_id: int | None) -> bool:
+    """True when this user is on the guild audit ignore list."""
+    return user_id is not None and user_id in ignored
+
+
 def clip(text: str, limit: int = 300) -> str:
     cleaned = " ".join(text.split())
     if len(cleaned) <= limit:

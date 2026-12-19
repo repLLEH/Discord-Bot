@@ -56,6 +56,8 @@ EXPECTED = {
     "лог сброс",
     "лог включить",
     "лог выключить",
+    "лог исключить",
+    "лог вернуть",
     "лог список",
     "панель",
     "тест",
@@ -81,6 +83,8 @@ async def test_aliases_resolve(harness: Any) -> None:
     assert bot.get_command("twitch add") is bot.get_command("twitch добавить")
     assert bot.get_command("channel сброс") is bot.get_command("канал сброс")
     assert bot.get_command("log on") is bot.get_command("лог включить")
+    assert bot.get_command("log ignore") is bot.get_command("лог исключить")
+    assert bot.get_command("лог unignore") is bot.get_command("лог вернуть")
     assert bot.get_command("panel") is bot.get_command("панель")
     assert bot.get_command("настройки") is bot.get_command("панель")
     assert bot.get_command("лог list") is bot.get_command("лог список")

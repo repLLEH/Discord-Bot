@@ -6,6 +6,7 @@ from typing import Any
 
 from ebilbot.domain.audit import EVENT_TYPES, KNOWN_EVENT_KEYS
 from ebilbot.domain.panel import (
+    CONTROL_AUDIT_IGNORE,
     CONTROL_AUDIT_ALL_OFF,
     CONTROL_AUDIT_ALL_ON,
     CONTROL_AUDIT_CHANNEL,
@@ -127,6 +128,8 @@ def test_panel_specs_use_russian_labels_and_english_ids(tmp_path: Any) -> None:
     assert specs["ebil:audit:reset"].label == "Сбросить канал"
     assert specs["ebil:audit:all_on"].label == "Включить все"
     assert specs["ebil:audit:all_off"].label == "Выключить все"
+    assert specs["ebil:audit:ignore"].kind == "user"
+    assert specs["ebil:audit:ignore"].label == "Добавить в исключения"
     types = specs["ebil:audit:types"]
     assert types.min_values == 0
     assert [option.value for option in types.options] == [item.key for item in EVENT_TYPES]
@@ -137,6 +140,11 @@ def test_panel_specs_use_russian_labels_and_english_ids(tmp_path: Any) -> None:
     assert "вкл" in text.description
     assert "<#15>" in text.description
     assert "Канал журнала" in text.description
+    assert "Исключения: нет" in text.description
+    assert apply_control(store, 2, CONTROL_AUDIT_IGNORE, ("88",)).ok
+    assert store.audit_settings(2).ignored_users == frozenset({88})
+    ignored_panel = take_snapshot(store, 2, "журнал", None, {15: "mods"})
+    assert "<@88>" in render_panel(ignored_panel).description
 
     channels = take_snapshot(store, 2, SECTION_CHANNELS, None, {15: "mods"})
     channel_specs = {item.custom_id: item for item in controls_for(channels)}
@@ -168,6 +176,7 @@ async def test_panel_command_opens_the_audit_view(harness: Any) -> None:
     custom_ids = [item.custom_id for item in view.children]
     assert "ebil:audit:types" in custom_ids
     assert "ebil:audit:all_on" in custom_ids
+    assert "ebil:audit:ignore" in custom_ids
     labels = [getattr(item, "label", None) or getattr(item, "placeholder", None) for item in view.children]
     assert "Включить все" in labels
     assert "Выключить все" in labels

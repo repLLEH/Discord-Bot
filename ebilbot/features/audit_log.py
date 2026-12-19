@@ -21,9 +21,11 @@ from ebilbot.domain.audit import (
     member_update_summary,
     message_edit_summary,
     parse_channel_id,
+    parse_user_id,
     place_update_summary,
     resolve_event_key,
     should_log,
+    user_is_ignored,
     voice_event_key,
 )
 from ebilbot.registry import Feature, registry
@@ -49,7 +51,8 @@ class AuditLogFeature(Feature):
     )
     async def audit_group(self, ctx: commands.Context[Any]) -> None:
         await ctx.reply(
-            "Используйте `!лог канал`, `!лог сброс`, `!лог включить`, `!лог выключить` или `!лог список`"
+            "Используйте `!лог канал`, `!лог сброс`, `!лог включить`, `!лог выключить`, "
+            "`!лог исключить`, `!лог вернуть` или `!лог список`"
         )
 
     @audit_group.command(name="канал", aliases=["channel"], brief="назначить канал журнала (администраторы)")  # type: ignore[arg-type]
@@ -90,6 +93,18 @@ class AuditLogFeature(Feature):
     async def audit_off(self, ctx: commands.Context[Any], *, event_name: str) -> None:
         await self._toggle(ctx, event_name, enabled=False)
 
+    @audit_group.command(name="исключить", aliases=["ignore"], brief="не писать события пользователя (администраторы)")  # type: ignore[arg-type]
+    @commands.guild_only()
+    @commands.has_permissions(administrator=True)
+    async def audit_ignore(self, ctx: commands.Context[Any], *, target: str) -> None:
+        await self._set_ignored(ctx, target, ignored=True)
+
+    @audit_group.command(name="вернуть", aliases=["unignore"], brief="снова писать события пользователя (администраторы)")  # type: ignore[arg-type]
+    @commands.guild_only()
+    @commands.has_permissions(administrator=True)
+    async def audit_unignore(self, ctx: commands.Context[Any], *, target: str) -> None:
+        await self._set_ignored(ctx, target, ignored=False)
+
     @audit_group.command(name="список", aliases=["list"], brief="показать канал журнала и типы событий")  # type: ignore[arg-type]
     @commands.guild_only()
     async def audit_list(self, ctx: commands.Context[Any]) -> None:
@@ -101,6 +116,11 @@ class AuditLogFeature(Feature):
             channel_line = f"Канал: <#{settings.channel_id}>"
         if not settings.enabled:
             channel_line += "\nВсе типы выключены."
+        if settings.ignored_users:
+            ignored = ", ".join(f"<@{user_id}>" for user_id in sorted(settings.ignored_users))
+            channel_line += f"\nИсключения: {ignored}"
+        else:
+            channel_line += "\nИсключения: нет"
         lines = [channel_line, ""]
         for item in EVENT_TYPES:
             mark = "вкл" if item.key in settings.enabled else "выкл"
@@ -125,13 +145,34 @@ class AuditLogFeature(Feature):
             text += ". Канал журнала ещё не задан: `!лог канал`"
         await ctx.reply(text)
 
+    async def _set_ignored(self, ctx: commands.Context[Any], target: str, *, ignored: bool) -> None:
+        assert ctx.guild is not None
+        user_id = parse_user_id(target)
+        if user_id is None:
+            await ctx.reply("Укажите пользователя упоминанием или числовым id.")
+            return
+        changed = self.services.store.set_audit_ignored(ctx.guild.id, user_id, ignored)
+        if ignored:
+            text = (
+                f"✅ <@{user_id}> больше не попадает в журнал"
+                if changed
+                else f"<@{user_id}> уже в исключениях журнала"
+            )
+        else:
+            text = (
+                f"✅ События <@{user_id}> снова пишутся в журнал"
+                if changed
+                else f"<@{user_id}> не было в исключениях журнала"
+            )
+        await ctx.reply(text)
+
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
-        await self._emit(member.guild.id, "member_join", _person(member))
+        await self._emit(member.guild.id, "member_join", _person(member), actor_id=member.id)
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member) -> None:
-        await self._emit(member.guild.id, "member_leave", _person(member))
+        await self._emit(member.guild.id, "member_leave", _person(member), actor_id=member.id)
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
@@ -143,15 +184,15 @@ class AuditLogFeature(Feature):
         )
         if summary is None:
             return
-        await self._emit(after.guild.id, "member_update", f"{_person(after)}\n{summary}")
+        await self._emit(after.guild.id, "member_update", f"{_person(after)}\n{summary}", actor_id=after.id)
 
     @commands.Cog.listener()
     async def on_member_ban(self, guild: discord.Guild, user: discord.abc.User) -> None:
-        await self._emit(guild.id, "member_ban", _person(user))
+        await self._emit(guild.id, "member_ban", _person(user), actor_id=user.id)
 
     @commands.Cog.listener()
     async def on_member_unban(self, guild: discord.Guild, user: discord.abc.User) -> None:
-        await self._emit(guild.id, "member_unban", _person(user))
+        await self._emit(guild.id, "member_unban", _person(user), actor_id=user.id)
 
     @commands.Cog.listener()
     async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
@@ -166,6 +207,7 @@ class AuditLogFeature(Feature):
             "message_delete",
             text,
             source_channel_ids=(payload.channel_id,),
+            actor_id=_user_id(cached.author) if cached is not None else None,
         )
 
     @commands.Cog.listener()
@@ -180,11 +222,13 @@ class AuditLogFeature(Feature):
             return
         author = _person(payload.cached_message.author) if payload.cached_message is not None else "не в кэше"
         text = f"Канал: <#{payload.channel_id}>\nАвтор: {author}\n{summary}"
+        cached_author = payload.cached_message.author if payload.cached_message is not None else None
         await self._emit(
             payload.guild_id,
             "message_edit",
             text,
             source_channel_ids=(payload.channel_id,),
+            actor_id=_user_id(cached_author),
         )
 
     @commands.Cog.listener()
@@ -278,7 +322,7 @@ class AuditLogFeature(Feature):
             text = f"{_person(member)} вышел из {_channel_name(before.channel)}"
         else:
             text = f"{_person(member)}: {_channel_name(before.channel)} → {_channel_name(after.channel)}"
-        await self._emit(member.guild.id, key, text)
+        await self._emit(member.guild.id, key, text, actor_id=member.id)
 
     @commands.Cog.listener()
     async def on_guild_update(self, before: discord.Guild, after: discord.Guild) -> None:
@@ -338,7 +382,14 @@ class AuditLogFeature(Feature):
         if not isinstance(mention, str) and isinstance(channel_id, int):
             mention = f"<#{channel_id}>"
         source = (channel_id,) if isinstance(channel_id, int) else ()
-        await self._emit(guild.id, key, f"Код: `{invite.code}`\nКанал: {mention or '—'}", source_channel_ids=source)
+        inviter_id = _user_id(invite.inviter)
+        await self._emit(
+            guild.id,
+            key,
+            f"Код: `{invite.code}`\nКанал: {mention or '—'}",
+            source_channel_ids=source,
+            actor_id=inviter_id,
+        )
 
     async def _emit(
         self,
@@ -347,11 +398,14 @@ class AuditLogFeature(Feature):
         description: str,
         *,
         source_channel_ids: tuple[int, ...] = (),
+        actor_id: int | None = None,
     ) -> None:
         if guild_id is None:
             return
         settings = self.services.store.audit_settings(guild_id)
         if settings.channel_id is None or not should_log(settings.enabled, key):
+            return
+        if user_is_ignored(settings.ignored_users, actor_id):
             return
         if settings.channel_id in source_channel_ids:
             return
@@ -376,6 +430,11 @@ def _color(key: str) -> int:
     if key.endswith("_create") or key in {"member_join", "member_unban", "voice_join"}:
         return _CREATE_COLOR
     return _UPDATE_COLOR
+
+
+def _user_id(user: object) -> int | None:
+    ident = getattr(user, "id", None)
+    return ident if isinstance(ident, int) else None
 
 
 def _person(user: object) -> str:

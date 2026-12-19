@@ -29,6 +29,7 @@ class AuditSettings:
 
     channel_id: int | None
     enabled: frozenset[str]
+    ignored_users: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -185,7 +186,13 @@ class StateStore:
             for item in enabled_raw:
                 if isinstance(item, str) and item in KNOWN_EVENT_KEYS:
                     enabled.add(item)
-        return AuditSettings(channel_id, frozenset(enabled))
+        ignored_raw = raw.get("ignored")
+        ignored: set[int] = set()
+        if isinstance(ignored_raw, list):
+            for item in ignored_raw:
+                if isinstance(item, int) and item > 0:
+                    ignored.add(item)
+        return AuditSettings(channel_id, frozenset(enabled), frozenset(ignored))
 
     def set_audit_channel(self, guild_id: int, channel_id: int | None) -> None:
         audit = self._audit_edit(guild_id)
@@ -215,6 +222,29 @@ class StateStore:
             audit.pop("enabled", None)
         self._compact_audit(guild_id)
         self.save()
+
+    def set_audit_ignored(self, guild_id: int, user_id: int, ignored: bool) -> bool:
+        """Add or remove one user. Return False when the list did not change."""
+
+        if user_id <= 0:
+            return False
+        current = set(self.audit_settings(guild_id).ignored_users)
+        if ignored:
+            if user_id in current:
+                return False
+            current.add(user_id)
+        else:
+            if user_id not in current:
+                return False
+            current.discard(user_id)
+        audit = self._audit_edit(guild_id)
+        if current:
+            audit["ignored"] = sorted(current)
+        else:
+            audit.pop("ignored", None)
+        self._compact_audit(guild_id)
+        self.save()
+        return True
 
     def system_channel(self, guild_id: int) -> int | None:
         return _positive_id(self._read(guild_id).get("system_channel_id"))
@@ -307,7 +337,7 @@ class StateStore:
         audit = guild.get("audit")
         if not isinstance(audit, dict):
             return
-        if not audit.get("channel_id") and not audit.get("enabled"):
+        if not audit.get("channel_id") and not audit.get("enabled") and not audit.get("ignored"):
             guild.pop("audit", None)
         self._drop_if_empty(guild_id)
 

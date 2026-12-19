@@ -25,6 +25,7 @@ CONTROL_AUDIT_RESET = "ebil:audit:reset"
 CONTROL_AUDIT_ALL_ON = "ebil:audit:all_on"
 CONTROL_AUDIT_ALL_OFF = "ebil:audit:all_off"
 CONTROL_AUDIT_TYPES = "ebil:audit:types"
+CONTROL_AUDIT_IGNORE = "ebil:audit:ignore"
 CONTROL_CHANNELS_ADD = "ebil:channels:add"
 CONTROL_CHANNELS_REMOVE = "ebil:channels:remove"
 CONTROL_CHANNELS_RESET = "ebil:channels:reset"
@@ -67,6 +68,7 @@ class PanelSnapshot:
     section: str
     audit_channel_id: int | None
     audit_enabled: frozenset[str]
+    audit_ignored: tuple[int, ...]
     allowed_channels: tuple[NamedChannel, ...]
     twitch: tuple[TwitchRow, ...]
     twitch_destination_id: int | None
@@ -153,6 +155,7 @@ def take_snapshot(
         section=normalize_section(section),
         audit_channel_id=audit.channel_id,
         audit_enabled=audit.enabled,
+        audit_ignored=tuple(sorted(audit.ignored_users)),
         allowed_channels=allowed,
         twitch=twitch,
         twitch_destination_id=destination,
@@ -226,6 +229,13 @@ def apply_control(
         keys = audit_keys_from_selection(values)
         store.set_audit_events(guild_id, keys)
         return PanelEffect(True, f"Включено типов: {len(keys)}.")
+    if custom_id == CONTROL_AUDIT_IGNORE:
+        user_id = _first_id(values)
+        if user_id is None:
+            return PanelEffect(False, "Некорректный пользователь.")
+        if store.set_audit_ignored(guild_id, user_id, True):
+            return PanelEffect(True, f"<@{user_id}> добавлен в исключения журнала.")
+        return PanelEffect(False, f"<@{user_id}> уже в исключениях журнала.")
     if custom_id == CONTROL_CHANNELS_ADD:
         channel_id = _first_id(values)
         if channel_id is None:
@@ -381,6 +391,7 @@ def _audit_controls(snapshot: PanelSnapshot) -> list[ControlSpec]:
             min_values=0,
             max_values=max(1, len(type_options)),
         ),
+        ControlSpec("user", CONTROL_AUDIT_IGNORE, "Добавить в исключения", 4),
     ]
 
 
@@ -432,12 +443,22 @@ def _audit_lines(snapshot: PanelSnapshot) -> list[str]:
         channel,
         f"Включено типов: {len(snapshot.audit_enabled)} из {len(EVENT_TYPES)}.",
         "В меню «Типы событий» отмеченные пункты включены.",
+        _ignored_line(snapshot.audit_ignored),
+        "Убрать исключение: `!лог вернуть` и упоминание или id.",
         "",
     ]
     for item in EVENT_TYPES:
         mark = "вкл" if item.key in snapshot.audit_enabled else "выкл"
         lines.append(f"`{item.key}` — {event_title(item.key)}: {mark}")
     return lines
+
+
+def _ignored_line(user_ids: tuple[int, ...]) -> str:
+    if not user_ids:
+        return "Исключения: нет"
+    shown = ", ".join(f"<@{user_id}>" for user_id in user_ids[:20])
+    extra = "" if len(user_ids) <= 20 else f" и ещё {len(user_ids) - 20}"
+    return f"Исключения: {shown}{extra}"
 
 
 def _bot_lines(snapshot: PanelSnapshot) -> list[str]:
