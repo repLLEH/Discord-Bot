@@ -357,6 +357,9 @@ def test_deploy_workflow_stays_off_pull_requests_and_bot_secrets() -> None:
     assert "--exclude '.deno/'" in push
     assert "--exclude 'youtube-cookies.txt'" in push
     assert "--delete-excluded" not in push
+    remote = REMOTE.read_text(encoding="utf-8")
+    assert "python3 -m zipfile" in remote or "zipfile.ZipFile" in remote
+    assert "deno-x86_64-unknown-linux-gnu.zip" in remote
 
 
 @pytest.mark.parametrize(

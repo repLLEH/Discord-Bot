@@ -132,9 +132,43 @@ deno_ready() {
   (( major > 2 || (major == 2 && minor >= 3) ))
 }
 
+deno_zip_name() {
+  local arch
+  arch=$(uname -m)
+  case "$arch" in
+    x86_64|amd64) printf '%s\n' "deno-x86_64-unknown-linux-gnu.zip" ;;
+    aarch64|arm64) printf '%s\n' "deno-aarch64-unknown-linux-gnu.zip" ;;
+    *) return 1 ;;
+  esac
+}
+
+extract_deno_zip() {
+  local archive="$1"
+  local dest="$2"
+  mkdir -p "$dest/bin"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -o -q "$archive" -d "$dest/bin"
+    return
+  fi
+  python3 - "$archive" "$dest/bin" <<'PY'
+import sys
+import zipfile
+from pathlib import Path
+
+archive = Path(sys.argv[1])
+dest = Path(sys.argv[2])
+dest.mkdir(parents=True, exist_ok=True)
+with zipfile.ZipFile(archive) as bundle:
+    bundle.extract("deno", dest)
+binary = dest / "deno"
+binary.chmod(0o755)
+PY
+}
+
 install_deno() {
   local dest="$APP_DIR/.deno"
   local bin="$dest/bin/deno"
+  local zip_name archive
   if deno_ready "$bin"; then
     return 0
   fi
@@ -143,10 +177,30 @@ install_deno() {
     return 0
   fi
   mkdir -p "$dest"
-  if ! curl -fsSL https://deno.land/install.sh | DENO_INSTALL="$dest" sh -s -- -y; then
-    echo "Deno install failed. YouTube playback needs Deno 2.3 or newer in $dest/bin." >&2
+  if command -v unzip >/dev/null 2>&1; then
+    if curl -fsSL https://deno.land/install.sh | DENO_INSTALL="$dest" sh -s -- -y && deno_ready "$bin"; then
+      return 0
+    fi
+    echo "Deno installer did not leave a usable binary. Trying the release zip." >&2
+  else
+    echo "unzip is not on PATH. Extracting the Deno release zip with python3." >&2
+  fi
+  if ! zip_name=$(deno_zip_name); then
+    echo "Unsupported CPU for the Deno zip. YouTube playback needs Deno 2.3 or newer." >&2
     return 0
   fi
+  archive=$(mktemp)
+  if ! curl -fsSL "https://github.com/denoland/deno/releases/latest/download/${zip_name}" -o "$archive"; then
+    rm -f "$archive"
+    echo "Deno zip download failed. YouTube playback needs Deno 2.3 or newer in $dest/bin." >&2
+    return 0
+  fi
+  if ! extract_deno_zip "$archive" "$dest"; then
+    rm -f "$archive"
+    echo "Deno zip extract failed. Install unzip or keep python3 available, then redeploy." >&2
+    return 0
+  fi
+  rm -f "$archive"
   if ! deno_ready "$bin"; then
     echo "Deno is missing or older than 2.3 after install. YouTube playback will fail." >&2
   fi
