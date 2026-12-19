@@ -1,0 +1,138 @@
+"""Music-player panel labels and volume rules. Discord stays outside this module."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+DEFAULT_VOLUME = 100
+MIN_VOLUME = 0
+MAX_VOLUME = 100
+VOLUME_STEP = 10
+
+CONTROL_PAUSE = "ebil:player:pause"
+CONTROL_RESUME = "ebil:player:resume"
+CONTROL_SKIP = "ebil:player:skip"
+CONTROL_STOP = "ebil:player:stop"
+CONTROL_QUIETER = "ebil:player:quieter"
+CONTROL_LOUDER = "ebil:player:louder"
+CONTROL_QUEUE = "ebil:player:queue"
+CONTROL_SHUFFLE = "ebil:player:shuffle"
+
+PLAYER_CONTROLS = frozenset(
+    {
+        CONTROL_PAUSE,
+        CONTROL_RESUME,
+        CONTROL_SKIP,
+        CONTROL_STOP,
+        CONTROL_QUIETER,
+        CONTROL_LOUDER,
+        CONTROL_QUEUE,
+        CONTROL_SHUFFLE,
+    }
+)
+
+
+@dataclass(frozen=True)
+class PlayerButton:
+    """One button on the music-player panel."""
+
+    custom_id: str
+    label: str
+    style: str
+    row: int
+
+
+@dataclass(frozen=True)
+class PlayerSnapshot:
+    """What the panel shows for one guild."""
+
+    title: str | None
+    queued: int
+    volume: int
+    paused: bool
+    playing: bool
+    radio: bool
+
+
+@dataclass(frozen=True)
+class PlayerPanelText:
+    title: str
+    description: str
+
+
+def clamp_volume(percent: int) -> int:
+    """Keep a volume percent inside 0..100."""
+
+    if percent < MIN_VOLUME:
+        return MIN_VOLUME
+    if percent > MAX_VOLUME:
+        return MAX_VOLUME
+    return percent
+
+
+def parse_volume(raw: str) -> int | str:
+    """Read a volume percent from chat. Return an error string when it is not a number."""
+
+    text = raw.strip().removesuffix("%").strip()
+    if not text or not text.lstrip("+-").isdigit():
+        return "Укажите громкость числом от 0 до 100. Пример: `!громкость 40`."
+    return clamp_volume(int(text))
+
+
+def step_volume(current: int, delta: int) -> int:
+    """Move volume by one panel step and clamp the result."""
+
+    return clamp_volume(current + delta)
+
+
+def volume_factor(percent: int) -> float:
+    """discord.py PCM volume uses 1.0 for the original loudness."""
+
+    return clamp_volume(percent) / 100.0
+
+
+def player_buttons(snapshot: PlayerSnapshot) -> tuple[PlayerButton, ...]:
+    """Buttons for the current playback state."""
+
+    pause = (
+        PlayerButton(CONTROL_RESUME, "Продолжить", "success", 0)
+        if snapshot.paused
+        else PlayerButton(CONTROL_PAUSE, "Пауза", "primary", 0)
+    )
+    return (
+        pause,
+        PlayerButton(CONTROL_SKIP, "Дальше", "secondary", 0),
+        PlayerButton(CONTROL_STOP, "Стоп", "danger", 0),
+        PlayerButton(CONTROL_QUEUE, "Очередь", "secondary", 0),
+        PlayerButton(CONTROL_QUIETER, "Тише", "secondary", 1),
+        PlayerButton(CONTROL_LOUDER, "Громче", "secondary", 1),
+        PlayerButton(CONTROL_SHUFFLE, "Перемешать", "secondary", 1),
+    )
+
+
+def render_player_panel(snapshot: PlayerSnapshot, *, notice: str | None = None) -> PlayerPanelText:
+    """Russian panel text for the current track, queue, and volume."""
+
+    if snapshot.radio:
+        status = "Сейчас играет радио."
+    elif snapshot.paused and snapshot.title:
+        status = f"Пауза: **{snapshot.title}**"
+    elif snapshot.playing and snapshot.title:
+        status = f"Сейчас: **{snapshot.title}**"
+    elif snapshot.title:
+        status = f"Последний трек: **{snapshot.title}**"
+    else:
+        status = "Сейчас ничего не играет."
+    lines = [
+        status,
+        f"В очереди: {snapshot.queued}.",
+        f"Громкость: {clamp_volume(snapshot.volume)}%.",
+        "Кнопки доступны тем, кто в голосовом канале бота.",
+    ]
+    if notice:
+        lines.append(notice)
+    return PlayerPanelText("Плеер", "\n".join(lines))
+
+
+def volume_reply(percent: int) -> str:
+    return f"🔊 Громкость: {clamp_volume(percent)}%."
