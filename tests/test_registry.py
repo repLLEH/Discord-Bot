@@ -32,6 +32,8 @@ EXPECTED = {
     "сейчас",
     "пауза",
     "продолжить",
+    "плеер",
+    "громкость",
     "radio",
     "radio_simple",
     "radio_select",
@@ -85,6 +87,8 @@ async def test_aliases_resolve(harness: Any) -> None:
     assert bot.get_command("log on") is bot.get_command("лог включить")
     assert bot.get_command("log ignore") is bot.get_command("лог исключить")
     assert bot.get_command("лог unignore") is bot.get_command("лог вернуть")
+    assert bot.get_command("player") is bot.get_command("плеер")
+    assert bot.get_command("volume") is bot.get_command("громкость")
     assert bot.get_command("panel") is bot.get_command("панель")
     assert bot.get_command("настройки") is bot.get_command("панель")
     assert bot.get_command("лог list") is bot.get_command("лог список")

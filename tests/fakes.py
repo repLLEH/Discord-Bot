@@ -41,6 +41,7 @@ class FakeChannel:
 class FakeGuild:
     def __init__(self, guild_id: int) -> None:
         self.id = guild_id
+        self.voice_client: Any = None
         self._channels: dict[int, FakeChannel] = {}
 
     def add(self, channel: FakeChannel) -> FakeChannel:
@@ -58,6 +59,7 @@ class FakeVoice:
         self._paused = False
         self.connected = True
         self.disconnected = False
+        self.source: Any = None
 
     def is_playing(self) -> bool:
         return self._playing
@@ -69,7 +71,8 @@ class FakeVoice:
         return self.connected and not self.disconnected
 
     def play(self, source: Any, after: Any = None) -> None:
-        del source, after
+        del after
+        self.source = source
         self._playing = True
         self._paused = False
 
@@ -101,9 +104,13 @@ class FakeVoice:
 class FakeSentMessage:
     def __init__(self) -> None:
         self.deleted = False
+        self.edits: list[dict[str, Any]] = []
 
     async def delete(self) -> None:
         self.deleted = True
+
+    async def edit(self, **kwargs: Any) -> None:
+        self.edits.append(kwargs)
 
 
 class FakeCtx:

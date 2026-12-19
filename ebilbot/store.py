@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ebilbot.domain.audit import KNOWN_EVENT_KEYS
+from ebilbot.domain.player import DEFAULT_VOLUME, clamp_volume
 from ebilbot.domain.twitch import default_twitch_message
 
 logger = logging.getLogger(__name__)
@@ -258,6 +259,23 @@ class StateStore:
         self._drop_if_empty(guild_id)
         self.save()
 
+    def player_volume(self, guild_id: int) -> int:
+        raw = self._read(guild_id).get("player_volume")
+        if isinstance(raw, int):
+            return clamp_volume(raw)
+        return DEFAULT_VOLUME
+
+    def set_player_volume(self, guild_id: int, percent: int) -> int:
+        saved = clamp_volume(percent)
+        guild = self._edit(guild_id)
+        if saved == DEFAULT_VOLUME:
+            guild.pop("player_volume", None)
+        else:
+            guild["player_volume"] = saved
+        self._drop_if_empty(guild_id)
+        self.save()
+        return saved
+
     def radio_channel(self, guild_id: int) -> int | None:
         return _positive_id(self._read(guild_id).get("radio_channel_id"))
 
@@ -350,6 +368,7 @@ class StateStore:
             and not guild.get("system_channel_id")
             and not guild.get("radio_channel_id")
             and not guild.get("cleanup")
+            and guild.get("player_volume") is None
         ):
             self._guilds.pop(str(guild_id), None)
 
