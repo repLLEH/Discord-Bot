@@ -127,6 +127,8 @@ def lookup_failure_reason(detail: str, *, youtube: bool) -> str:
         return "Ролик закрыт, его нельзя включить."
     if "video unavailable" in lowered or "not available" in lowered:
         return "Ролик недоступен."
+    if "drm protected" in lowered:
+        return "Этот трек защищён DRM, его нельзя включить."
     if youtube:
         return "YouTube не отдал этот ролик. Если отказ повторяется, нужен файл cookies в YOUTUBE_COOKIES."
     return "Не удалось получить аудио по этому запросу."
