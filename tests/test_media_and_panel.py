@@ -1,9 +1,11 @@
 """Media allowlist, davey pin, and settings-panel timeout cleanup."""
 
+import io
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from discord.ext.commands.view import StringView
 
 from ebilbot.domain.media import (
@@ -108,11 +110,39 @@ def test_drm_tracks_get_a_clear_reason() -> None:
     assert "DRM" in reason
 
 
-def test_piped_track_detail_survives_cleanup() -> None:
+def test_piped_track_detail_survives_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeDownload:
+        def __init__(self) -> None:
+            self.stdout = io.BytesIO()
+
+        def poll(self) -> int:
+            return 1
+
+        def kill(self) -> None:
+            return None
+
+    class FakeFFmpeg:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            return None
+
+        def cleanup(self) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return b""
+
+    def fake_popen(command: list[str], stdout: object, stderr: Any) -> FakeDownload:
+        stderr.write(b"ERROR: [soundcloud] 75206121: This video is DRM protected\n")
+        stderr.flush()
+        return FakeDownload()
+
+    monkeypatch.setattr("ebilbot.integrations.media.subprocess.Popen", fake_popen)
+    monkeypatch.setattr("ebilbot.integrations.media.discord.FFmpegPCMAudio", FakeFFmpeg)
+
     source = PipedTrack("https://soundcloud.com/the-concept-band/world-on-fire-1", None)
     source.cleanup()
     detail = source.failure_detail()
-    assert isinstance(detail, str)
+    assert "DRM protected" in detail
     source.cleanup()
     assert source.failure_detail() == detail
 
