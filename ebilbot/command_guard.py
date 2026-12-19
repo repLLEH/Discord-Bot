@@ -37,9 +37,41 @@ async def safe_reply(ctx: Any, text: str, *, command_name: str | None = None) ->
 
     label = command_name or _command_label(ctx)
     try:
+        if await _send_system_notice(ctx, text):
+            return
         await ctx.reply(text)
     except Exception as exc:
         logger.error("Command %s failed to reply: %s", label, type(exc).__name__)
+
+
+async def _send_system_notice(ctx: Any, text: str) -> bool:
+    """Send an error to the guild system channel when one is configured."""
+
+    guild = getattr(ctx, "guild", None)
+    guild_id = getattr(guild, "id", None)
+    bot = getattr(ctx, "bot", None)
+    services = getattr(bot, "services", None)
+    store = getattr(services, "store", None)
+    if not isinstance(guild_id, int) or store is None:
+        return False
+    channel_id = store.system_channel(guild_id)
+    origin = getattr(getattr(ctx, "channel", None), "id", None)
+    if channel_id is None or origin == channel_id:
+        return False
+    getter = getattr(guild, "get_channel", None)
+    destination = getter(channel_id) if callable(getter) else None
+    send = getattr(destination, "send", None)
+    if not callable(send):
+        return False
+    try:
+        await send(text)
+    except Exception as exc:
+        logger.error("System channel %s failed to receive a notice: %s", channel_id, type(exc).__name__)
+        return False
+    reply = getattr(ctx, "reply", None)
+    if callable(reply):
+        await reply(f"Подробности в <#{channel_id}>.")
+    return True
 
 
 def install_command_guards(feature: Any) -> None:

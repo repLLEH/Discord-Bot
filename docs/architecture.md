@@ -27,12 +27,12 @@ ebilbot/bot.py           intents, prefix, on_message, on_command_error
 
 | Путь | Ответственность |
 | --- | --- |
-| `ebilbot/bot.py` | Клиент Discord, шлюз каналов, русские ответы на ошибки команд |
+| `ebilbot/bot.py` | Клиент Discord, шлюз каналов, русские ответы на ошибки команд, удаление своих сообщений |
 | `ebilbot/registry.py` | Базовый класс `Feature` и `FeatureRegistry` |
 | `ebilbot/features/` | Команды. Один файл — одна область, не «ещё один god-file» |
 | `ebilbot/domain/` | Правила без сети и без Discord: кубик, прогноз, символы, каталог радио, разбор URL Twitch, фильтр журнала, кнопки панели |
 | `ebilbot/integrations/` | Сетевые клиенты |
-| `ebilbot/store.py` | JSON `data/state.json`: allowlist каналов, подписки Twitch и настройки журнала (`audit`) |
+| `ebilbot/store.py` | JSON `data/state.json`: allowlist каналов, подписки Twitch, журнал, системный канал, канал радио и очистка |
 | `ebilbot/cache.py` | TTL-кэш котировок в памяти |
 | `ebilbot/config.py` | `Settings`. Секреты не попадают в `repr` |
 | `ebilbot/http_client.py` | Один `aiohttp.ClientSession` на процесс |
@@ -50,7 +50,7 @@ ebilbot/bot.py           intents, prefix, on_message, on_command_error
 
 ## Поток сообщения
 
-1. Сообщения других ботов игнорируются.
+1. Своё сообщение бот ставит в очередь на удаление, если очистка включена и канал не журнал, не система и не уведомления Twitch. Сообщения с кнопками не удаляются. Сообщения других ботов игнорируются.
 2. Если текст начинается с префикса, `get_context` разбирает команду.
 3. `command_allowed` смотрит allowlist. Пустой список — можно везде. Администратор всегда проходит, если корень команды — `канал`, даже из «закрытого» канала.
 4. Чужой канал: команда молча отбрасывается, ошибки «неизвестная команда» нет.

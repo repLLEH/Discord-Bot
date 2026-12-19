@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -11,6 +12,7 @@ from discord.ext import commands
 
 from ebilbot.access import command_allowed
 from ebilbot.command_guard import log_failure, safe_reply
+from ebilbot.domain.cleanup import should_cleanup_bot_message
 from ebilbot.config import Settings
 from ebilbot.features import discover_features
 from ebilbot.http_client import AiohttpHttpClient
@@ -39,6 +41,7 @@ class EbilBot(commands.Bot):
         )
         self.settings = settings
         self.services: Services | None = None
+        self._cleanup_tasks: set[asyncio.Task[None]] = set()
 
     async def setup_hook(self) -> None:
         session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20))
@@ -64,6 +67,9 @@ class EbilBot(commands.Bot):
         logger.info("%s Logged in as %s", READY, self.user)
 
     async def on_message(self, message: discord.Message) -> None:
+        if self.user is not None and message.author.id == self.user.id:
+            self._schedule_cleanup(message)
+            return
         if message.author.bot or self.services is None:
             return
         context = await self.get_context(message)
@@ -125,6 +131,31 @@ class EbilBot(commands.Bot):
             command_root=_command_root(context),
             is_administrator=_is_administrator(context),
         )
+
+    def _schedule_cleanup(self, message: discord.Message) -> None:
+        if self.services is None or message.guild is None:
+            return
+        settings = self.services.store.cleanup_settings(message.guild.id)
+        protected = self.services.store.protected_message_channels(message.guild.id)
+        if not should_cleanup_bot_message(
+            enabled=settings.enabled,
+            channel_id=message.channel.id,
+            protected_channel_ids=protected,
+            has_components=bool(message.components),
+        ):
+            return
+        task = asyncio.create_task(self._delete_later(message, settings.seconds))
+        self._cleanup_tasks.add(task)
+        task.add_done_callback(self._cleanup_tasks.discard)
+
+    async def _delete_later(self, message: discord.Message, seconds: int) -> None:
+        try:
+            await asyncio.sleep(seconds)
+            await message.delete()
+        except (discord.HTTPException, discord.NotFound):
+            logger.info("Could not delete bot message %s", message.id)
+        except Exception as exc:
+            log_failure("Bot message cleanup", exc)
 
     async def _maybe_wave(self, message: discord.Message) -> None:
         if self.user is None or not self.user.mentioned_in(message) or self.services is None:

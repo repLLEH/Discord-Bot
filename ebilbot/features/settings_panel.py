@@ -55,7 +55,7 @@ class SettingsPanelFeature(Feature):
     @commands.command(
         name="панель",
         aliases=["panel", "настройки"],
-        brief="кнопки настроек журнала, каналов и Twitch (администраторы)",
+        brief="кнопки настроек журнала, каналов, Twitch, системы и радио (администраторы)",
     )
     @commands.guild_only()
     @commands.has_permissions(administrator=True)
@@ -352,6 +352,12 @@ def _snapshot_ids(store: StateStore, guild_id: int) -> list[int]:
     ids = list(store.allowed_channels(guild_id))
     if audit.channel_id is not None:
         ids.append(audit.channel_id)
+    system = store.system_channel(guild_id)
+    if system is not None:
+        ids.append(system)
+    radio = store.radio_channel(guild_id)
+    if radio is not None:
+        ids.append(radio)
     for subscription in store.twitch_subscriptions(guild_id):
         ids.append(subscription.discord_channel_id)
     return ids
