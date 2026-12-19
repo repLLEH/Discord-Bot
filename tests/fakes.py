@@ -51,6 +51,53 @@ class FakeGuild:
         return self._channels.get(channel_id)
 
 
+class FakeVoice:
+    def __init__(self) -> None:
+        self.channel = None
+        self._playing = False
+        self._paused = False
+        self.connected = True
+        self.disconnected = False
+
+    def is_playing(self) -> bool:
+        return self._playing
+
+    def is_paused(self) -> bool:
+        return self._paused
+
+    def is_connected(self) -> bool:
+        return self.connected and not self.disconnected
+
+    def play(self, source: Any, after: Any = None) -> None:
+        del source, after
+        self._playing = True
+        self._paused = False
+
+    def stop(self) -> None:
+        self._playing = False
+        self._paused = False
+
+    def pause(self) -> None:
+        if self._playing:
+            self._playing = False
+            self._paused = True
+
+    def resume(self) -> None:
+        if self._paused:
+            self._paused = False
+            self._playing = True
+
+    async def disconnect(self, force: bool = False) -> None:
+        del force
+        self.connected = False
+        self.disconnected = True
+        self._playing = False
+        self._paused = False
+
+    async def move_to(self, channel: Any) -> None:
+        self.channel = channel
+
+
 class FakeSentMessage:
     def __init__(self) -> None:
         self.deleted = False

@@ -1,0 +1,139 @@
+"""Playback queue rules and voice-command queue behavior."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+
+from ebilbot.domain.media import MediaRequest
+from ebilbot.domain.queue import MAX_QUEUE_TRACKS, QueuedTrack, TrackQueue
+from ebilbot.integrations.media import CollectedTracks, ResolvedTrack
+from tests.fakes import FakeCtx, FakeGuild, FakeVoice
+
+
+def test_queue_enqueue_skip_remove_and_cap() -> None:
+    queue = TrackQueue()
+    first = QueuedTrack("A", "https://youtu.be/a")
+    second = QueuedTrack("B", "https://youtu.be/b")
+    third = QueuedTrack("C", "https://youtu.be/c")
+    added, dropped = queue.enqueue([first, second, third])
+    assert (added, dropped) == (3, 0)
+    assert queue.pop_next() == first
+    assert queue.current == first
+    assert queue.remove_upcoming(1) == second
+    assert queue.upcoming == [third]
+    queue.shuffle_upcoming()
+    assert queue.clear_upcoming() == 1
+    assert queue.pop_next() is None
+    assert queue.is_idle()
+
+    overflow = TrackQueue()
+    many = [QueuedTrack(str(index), f"https://youtu.be/{index}") for index in range(MAX_QUEUE_TRACKS + 3)]
+    added, dropped = overflow.enqueue(many)
+    assert added == MAX_QUEUE_TRACKS
+    assert dropped == 3
+
+
+class FakeMedia:
+    def __init__(self, tracks: list[QueuedTrack]) -> None:
+        self.tracks = tracks
+
+    async def collect(self, request: MediaRequest) -> CollectedTracks | str:
+        del request
+        return CollectedTracks(tuple(self.tracks))
+
+    async def resolve(self, request: MediaRequest) -> ResolvedTrack | str:
+        url = request.url or ""
+        for track in self.tracks:
+            if track.page_url == url:
+                return ResolvedTrack(track.title, "", {}, track.page_url)
+        return "Не удалось получить аудио по этому запросу."
+
+
+async def _ready_voice(voice: FakeVoice) -> Any:
+    async def _ensure(ctx: Any) -> FakeVoice:
+        ctx.voice_client = voice
+        return voice
+
+    return _ensure
+
+
+async def test_play_starts_then_queues_the_next_track(harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    cog = harness.bot.get_cog("VoiceFeature")
+    play = harness.bot.get_command("play")
+    assert cog is not None and play is not None
+    tracks = [
+        QueuedTrack("Первый", "https://www.youtube.com/watch?v=oneoneoneone"),
+        QueuedTrack("Второй", "https://www.youtube.com/watch?v=twotwotwotwo"),
+    ]
+    harness.bot.services.media = FakeMedia(tracks)
+    voice = FakeVoice()
+    monkeypatch.setattr(cog, "_ensure_voice", await _ready_voice(voice))
+
+    async def started(voice_client: Any, track: ResolvedTrack, ctx: Any, session: Any) -> None:
+        del ctx, session
+        voice_client.play(object())
+        return None
+
+    monkeypatch.setattr(cog, "_play_page", started)
+    guild = FakeGuild(7)
+    ctx = FakeCtx(guild)
+    ctx.voice_client = voice
+    await play.callback(cog, ctx, query="плейлист")
+    session = cog._session(ctx)
+    assert session.queue.current is not None
+    assert session.queue.current.title == "Первый"
+    assert [item.title for item in session.queue.upcoming] == ["Второй"]
+    assert ctx.messages[-1]["embed"].title == "🎵 Сейчас играет"
+
+    ctx2 = FakeCtx(guild)
+    ctx2.voice_client = voice
+    harness.bot.services.media = FakeMedia([QueuedTrack("Третий", "https://www.youtube.com/watch?v=threethree")])
+    await play.callback(cog, ctx2, query="ещё")
+    assert "очередь" in ctx2.messages[-1]["content"].casefold()
+    assert [item.title for item in session.queue.upcoming] == ["Второй", "Третий"]
+
+
+async def test_queue_commands_remove_clear_and_show(harness: Any) -> None:
+    cog = harness.bot.get_cog("VoiceFeature")
+    assert cog is not None
+    guild = FakeGuild(8)
+    ctx = FakeCtx(guild)
+    session = cog._session(ctx)
+    session.queue.start(QueuedTrack("Сейчас", "https://youtu.be/now"))
+    session.queue.enqueue(
+        [
+            QueuedTrack("Дальше", "https://youtu.be/next"),
+            QueuedTrack("Потом", "https://youtu.be/later"),
+        ]
+    )
+    await cog.show_queue(ctx)
+    assert "Сейчас" in ctx.messages[0]["content"]
+    assert "1. Дальше" in ctx.messages[0]["content"]
+    await cog.remove_queued(ctx, 1)
+    assert "Дальше" in ctx.messages[1]["content"]
+    await cog.clear_queue(ctx)
+    assert session.queue.upcoming == []
+    assert session.queue.current is not None
+
+
+async def test_stop_clears_queue_and_idle_disconnects(harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    cog = harness.bot.get_cog("VoiceFeature")
+    stop = harness.bot.get_command("stop")
+    assert cog is not None and stop is not None
+    monkeypatch.setattr("ebilbot.features.voice.IDLE_DISCONNECT_SECONDS", 0.01)
+    guild = FakeGuild(9)
+    voice = FakeVoice()
+    voice.play(object())
+    ctx = FakeCtx(guild)
+    ctx.voice_client = voice
+    session = cog._session(ctx)
+    session.queue.start(QueuedTrack("Трек", "https://youtu.be/track"))
+    session.queue.enqueue([QueuedTrack("Ещё", "https://youtu.be/more")])
+    await stop.callback(cog, ctx)
+    assert session.queue.is_idle()
+    assert "очередь очищена" in ctx.messages[0]["content"]
+    await asyncio.sleep(0.05)
+    assert voice.disconnected
