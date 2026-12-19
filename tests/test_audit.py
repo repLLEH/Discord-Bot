@@ -14,8 +14,10 @@ from ebilbot.domain.audit import (
     member_update_summary,
     message_edit_summary,
     parse_channel_id,
+    parse_user_id,
     resolve_event_key,
     should_log,
+    user_is_ignored,
     voice_event_key,
 )
 from ebilbot.store import StateStore
@@ -63,6 +65,13 @@ def test_member_and_message_filters() -> None:
     assert parse_channel_id("15") == 15
     assert parse_channel_id("0") is None
     assert parse_channel_id("общий") is None
+    assert parse_user_id("<@15>") == 15
+    assert parse_user_id("<@!16>") == 16
+    assert parse_user_id("17") == 17
+    assert parse_user_id("ник") is None
+    assert user_is_ignored({15}, 15)
+    assert not user_is_ignored({15}, 16)
+    assert not user_is_ignored({15}, None)
     assert collection_change_summary([(1, "a")], [(1, "a")]) is None
     renamed = collection_change_summary([(1, "a")], [(1, "b"), (2, "c")])
     assert renamed is not None and "c" in renamed and "a → b" in renamed
@@ -104,6 +113,14 @@ def test_audit_settings_persist_and_ignore_unknown_keys(tmp_path: Path) -> None:
     loaded.set_audit_events(7, ())
     loaded.set_audit_channel(7, None)
     assert loaded.audit_settings(7).enabled == frozenset()
+    assert "audit" not in json.loads(path.read_text(encoding="utf-8"))["guilds"]["7"]
+
+    loaded.set_audit_ignored(7, 55, True)
+    loaded.set_audit_ignored(7, 55, True)
+    assert loaded.audit_settings(7).ignored_users == frozenset({55})
+    assert StateStore(path).audit_settings(7).ignored_users == frozenset({55})
+    loaded.set_audit_ignored(7, 55, False)
+    assert loaded.audit_settings(7).ignored_users == frozenset()
     assert "audit" not in json.loads(path.read_text(encoding="utf-8"))["guilds"]["7"]
 
 
@@ -186,6 +203,20 @@ async def test_log_commands_toggle_types_and_channel(harness: Any) -> None:
     await cog.audit_reset(ctx)
     assert harness.bot.services.store.audit_settings(42).channel_id is None
 
+    ignored = FakeCtx(guild, channel)
+    await cog.audit_ignore(ignored, target="<@3>")
+    assert harness.bot.services.store.audit_settings(42).ignored_users == frozenset({3})
+    await cog.audit_ignore(ignored, target="3")
+    assert "уже в исключениях" in ignored.messages[-1]["content"]
+    listed_ignored = FakeCtx(guild, channel)
+    await cog.audit_list(listed_ignored)
+    assert "<@3>" in listed_ignored.messages[0]["embed"].description
+    await cog.audit_unignore(ignored, target="<@!3>")
+    assert harness.bot.services.store.audit_settings(42).ignored_users == frozenset()
+    bad_user = FakeCtx(guild, channel)
+    await cog.audit_ignore(bad_user, target="ник")
+    assert "упоминанием" in bad_user.messages[0]["content"]
+
 
 async def test_listeners_honor_type_filter_and_skip_the_log_channel(harness: Any) -> None:
     cog = _cog(harness)
@@ -226,3 +257,20 @@ async def test_listeners_honor_type_filter_and_skip_the_log_channel(harness: Any
 
     await cog.on_member_join(person)
     assert len(sink.sent) == 3
+
+    harness.bot.services.store.set_audit_ignored(42, 3, True)
+    await cog.on_voice_state_update(
+        person,
+        SimpleNamespace(channel=other),
+        SimpleNamespace(channel=room),
+    )
+    assert len(sink.sent) == 3
+    other_person = _Person("Bob")
+    other_person.id = 4
+    other_person.mention = "<@4>"
+    await cog.on_voice_state_update(
+        other_person,
+        SimpleNamespace(channel=other),
+        SimpleNamespace(channel=room),
+    )
+    assert len(sink.sent) == 4

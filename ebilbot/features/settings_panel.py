@@ -274,6 +274,22 @@ class PanelStringSelect(discord.ui.Select["SettingsPanel"]):
             await view.handle(interaction, self.custom_id, tuple(self.values))
 
 
+class PanelUserSelect(discord.ui.UserSelect["SettingsPanel"]):
+    def __init__(self, spec: ControlSpec) -> None:
+        super().__init__(
+            custom_id=spec.custom_id,
+            placeholder=spec.label,
+            min_values=1,
+            max_values=1,
+            row=spec.row,
+        )
+
+    async def callback(self, interaction: discord.Interaction[Any]) -> None:
+        view = self.view
+        if isinstance(view, SettingsPanel):
+            await view.handle(interaction, self.custom_id, tuple(str(user.id) for user in self.values))
+
+
 class PanelChannelSelect(discord.ui.ChannelSelect["SettingsPanel"]):
     def __init__(self, spec: ControlSpec) -> None:
         super().__init__(
@@ -336,6 +352,8 @@ def _component(spec: ControlSpec) -> discord.ui.Item[Any]:
         return PanelButton(spec)
     if spec.kind == "channel":
         return PanelChannelSelect(spec)
+    if spec.kind == "user":
+        return PanelUserSelect(spec)
     return PanelStringSelect(spec)
 
 
