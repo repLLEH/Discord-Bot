@@ -39,7 +39,7 @@ CONTROL_RADIO_RESET = "ebil:bot:radio_reset"
 CONTROL_CLEANUP_ON = "ebil:bot:cleanup_on"
 CONTROL_CLEANUP_OFF = "ebil:bot:cleanup_off"
 
-PANEL_FOOTER = "Кнопки доступны администратору. Команды с ! продолжают работать. Панель слушает 15 минут."
+PANEL_FOOTER = "Кнопки доступны администратору. Команды с ! продолжают работать. Панель слушает 15 минут, затем сообщение удаляется."
 
 
 @dataclass(frozen=True)

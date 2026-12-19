@@ -51,6 +51,14 @@ class FakeGuild:
         return self._channels.get(channel_id)
 
 
+class FakeSentMessage:
+    def __init__(self) -> None:
+        self.deleted = False
+
+    async def delete(self) -> None:
+        self.deleted = True
+
+
 class FakeCtx:
     def __init__(self, guild: FakeGuild | None = None, channel: FakeChannel | None = None, author: Any = None) -> None:
         self.guild = guild
@@ -58,9 +66,13 @@ class FakeCtx:
         self.author = author
         self.voice_client = None
         self.messages: list[dict[str, Any]] = []
+        self.sent_message: FakeSentMessage | None = None
 
-    async def reply(self, content: Any = None, **kwargs: Any) -> None:
+    async def reply(self, content: Any = None, **kwargs: Any) -> FakeSentMessage:
         self.messages.append({"content": content, **kwargs})
+        sent = FakeSentMessage()
+        self.sent_message = sent
+        return sent
 
     async def send(self, content: Any = None, **kwargs: Any) -> FakeCtx:
         self.messages.append({"content": content, **kwargs})
