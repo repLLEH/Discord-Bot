@@ -13,7 +13,7 @@ from ebilbot.domain.media import (
     parse_media_request,
     track_block_reason,
 )
-from ebilbot.integrations.media import tracks_from_playlist_info
+from ebilbot.integrations.media import PipedTrack, tracks_from_playlist_info
 from ebilbot.features.settings_panel import SettingsPanel
 from tests.fakes import FakeChannel, FakeCtx, FakeGuild
 
@@ -98,6 +98,23 @@ def test_davey_is_pinned_below_0_2() -> None:
     assert "davey>=0.2" not in requirements
     assert "yt-dlp[default]" in requirements
     assert "yt-dlp[default]" in pyproject
+
+
+def test_drm_tracks_get_a_clear_reason() -> None:
+    reason = lookup_failure_reason(
+        "ERROR: [soundcloud] 75206121: This video is DRM protected",
+        youtube=False,
+    )
+    assert "DRM" in reason
+
+
+def test_piped_track_detail_survives_cleanup() -> None:
+    source = PipedTrack("https://soundcloud.com/the-concept-band/world-on-fire-1", None)
+    source.cleanup()
+    detail = source.failure_detail()
+    assert isinstance(detail, str)
+    source.cleanup()
+    assert source.failure_detail() == detail
 
 
 def test_youtube_bot_check_names_cookies_and_deno() -> None:

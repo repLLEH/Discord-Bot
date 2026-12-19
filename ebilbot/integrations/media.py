@@ -241,6 +241,7 @@ class PipedTrack(discord.AudioSource):
             command.extend(["--js-runtimes", f"node:{node}"])
         command.extend(["--", page_url])
         self._closed = False
+        self._stderr_text = ""
         self._stderr = tempfile.TemporaryFile()
         self._download = subprocess.Popen(
             command,
@@ -263,9 +264,10 @@ class PipedTrack(discord.AudioSource):
             raise
 
     def failure_detail(self) -> str:
-        self._stderr.seek(0)
-        raw = self._stderr.read()
-        return raw.decode("utf-8", "replace")
+        """yt-dlp stderr. Safe to call after cleanup has closed the temp file."""
+
+        self._capture_stderr()
+        return self._stderr_text
 
     def read(self) -> bytes:
         return self._inner.read()
@@ -285,8 +287,19 @@ class PipedTrack(discord.AudioSource):
             self._inner.cleanup()
         except Exception:
             logger.warning("Media ffmpeg cleanup failed")
+        self._capture_stderr()
         if not self._stderr.closed:
             self._stderr.close()
+
+    def _capture_stderr(self) -> None:
+        if self._stderr.closed:
+            return
+        try:
+            self._stderr.seek(0)
+            raw = self._stderr.read()
+        except ValueError:
+            return
+        self._stderr_text = raw.decode("utf-8", "replace")
 
 
 def tracks_from_playlist_info(info: dict[str, Any]) -> tuple[list[QueuedTrack], int]:
