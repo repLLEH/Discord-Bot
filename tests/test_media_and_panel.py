@@ -1,7 +1,10 @@
 """Media allowlist, davey pin, and settings-panel timeout cleanup."""
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+
+from discord.ext.commands.view import StringView
 
 from ebilbot.domain.media import allowlisted_page_url, lookup_failure_reason, parse_media_request, track_block_reason
 from ebilbot.features.settings_panel import SettingsPanel
@@ -83,10 +86,31 @@ async def test_expired_panel_message_is_deleted(harness: Any) -> None:
 
 async def test_play_without_voice_asks_to_join(harness: Any) -> None:
     cog = harness.bot.get_cog("VoiceFeature")
+    command = harness.bot.get_command("play")
     assert cog is not None
+    assert command is not None
     ctx = FakeCtx()
-    await cog.play(ctx, query="https://example.com/a.mp3")
+    await command.callback(cog, ctx, query="https://example.com/a.mp3")
     assert "списка" in ctx.messages[0]["content"]
     ctx = FakeCtx()
-    await cog.play(ctx, query="https://youtu.be/dQw4w9WgXcQ")
+    await command.callback(cog, ctx, query="https://youtu.be/dQw4w9WgXcQ")
     assert "голосов" in ctx.messages[0]["content"]
+    ctx = FakeCtx()
+    await command.callback(cog, ctx, query="кино группа крови")
+    assert "голосов" in ctx.messages[0]["content"]
+
+
+async def test_play_invoke_passes_query_from_message_text(harness: Any) -> None:
+    command = harness.bot.get_command("play")
+    assert command is not None
+    ctx = FakeCtx()
+    ctx.bot = harness.bot
+    ctx.command = command
+    ctx.message = SimpleNamespace(attachments=[])
+    ctx.view = StringView("never gonna give you up")
+    ctx.current_parameter = None
+    await command._parse_arguments(ctx)
+    assert ctx.kwargs == {"query": "never gonna give you up"}
+    await command.callback(*ctx.args, **ctx.kwargs)
+    assert "голосов" in ctx.messages[0]["content"]
+    assert "missing 1 required keyword-only argument" not in ctx.messages[0]["content"]

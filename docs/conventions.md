@@ -38,6 +38,7 @@
 - `pytest` + `pytest-asyncio` (`asyncio_mode = auto`).
 - Фикстура `harness` поднимает бота без сети и без фоновых задач.
 - Вызов `await cog.poll(ctx, 1)` идёт через `Command.__call__` и **не** прогоняет конвертеры и проверки прав. Границы чисел проверяйте функцией `domain`. Конвертер `int` остаётся на стороне `discord.py`.
+- Оболочка ошибок подменяет `command.callback`. Обёртка сохраняет сигнатуру через `functools.wraps`: иначе discord.py видит только `**kwargs` и не передаёт `query` в `!play`. Проверка параметров команды — в `tests/test_command_guard.py`.
 - Снапшот имён команд в `tests/test_registry.py` — часть контракта паритета. Удаление строки оттуда должно совпадать с правкой `docs/feature-inventory.md`.
 
 ## Секреты и данные

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
+from functools import wraps
 from typing import Any
 
 from discord.ext import commands
@@ -98,6 +99,7 @@ def _guard_command(command: commands.Command[Any, ..., Any]) -> None:
         return
     qualified_name = command.qualified_name
 
+    @wraps(callback)
     async def guarded(*args: Any, **kwargs: Any) -> Any:
         try:
             return await callback(*args, **kwargs)

@@ -26,6 +26,19 @@ def test_every_loaded_command_is_guarded(harness: Any) -> None:
     assert bare == []
 
 
+def test_guard_keeps_play_query_parameter(harness: Any) -> None:
+    play = harness.bot.get_command("play")
+    weather = harness.bot.get_command("погода")
+    poll = harness.bot.get_command("poll")
+    assert play is not None
+    assert weather is not None
+    assert poll is not None
+    assert list(play.params) == ["query"]
+    assert play.params["query"].kind.name == "KEYWORD_ONLY"
+    assert "city_name" in weather.params
+    assert "max_number" in poll.params
+
+
 async def test_command_exception_replies_and_logs_the_type(tmp_path: Any, caplog: Any) -> None:
     local = FeatureRegistry()
 
