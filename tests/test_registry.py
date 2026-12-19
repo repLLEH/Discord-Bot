@@ -24,6 +24,14 @@ EXPECTED = {
     "leave",
     "stop",
     "play",
+    "очередь",
+    "пропустить",
+    "убрать",
+    "очистить",
+    "перемешать",
+    "сейчас",
+    "пауза",
+    "продолжить",
     "radio",
     "radio_simple",
     "radio_select",
@@ -67,6 +75,9 @@ async def test_aliases_resolve(harness: Any) -> None:
     assert bot.get_command("рандом") is bot.get_command("poll")
     assert bot.get_command("weather") is bot.get_command("погода")
     assert bot.get_command("подключиться") is bot.get_command("join")
+    assert bot.get_command("queue") is bot.get_command("очередь")
+    assert bot.get_command("skip") is bot.get_command("пропустить")
+    assert bot.get_command("скип") is bot.get_command("пропустить")
     assert bot.get_command("twitch add") is bot.get_command("twitch добавить")
     assert bot.get_command("channel сброс") is bot.get_command("канал сброс")
     assert bot.get_command("log on") is bot.get_command("лог включить")

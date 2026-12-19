@@ -7,7 +7,7 @@ from chat: yt-dlp resolves the page after this check.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 # Popular services whose pages yt-dlp can turn into an audio stream.
 # Spotify is absent: its audio is DRM-protected and is not played from a link.
@@ -85,6 +85,31 @@ def playback_source_allowed(page_url: str) -> bool:
     """The page yt-dlp actually resolved must still be on the allowlist."""
 
     return allowlisted_page_url(page_url) is not None
+
+
+def is_playlist_url(raw: str) -> bool:
+    """True for an allowlisted playlist, set, album, or showcase page."""
+
+    checked = allowlisted_page_url(raw)
+    if checked is None:
+        return False
+    parsed = urlparse(checked)
+    host = (parsed.hostname or "").rstrip(".").lower()
+    path = parsed.path.casefold()
+    query = parse_qs(parsed.query)
+    if host == "youtu.be" or host.endswith(".youtube.com") or host in {"youtube.com", "youtube-nocookie.com", "music.youtube.com"}:
+        playlist_ids = query.get("list") or []
+        if any(item.strip() for item in playlist_ids):
+            return True
+        return path.rstrip("/").endswith("/playlist")
+    if host == "soundcloud.com" or host.endswith(".soundcloud.com") or host == "snd.sc":
+        return "/sets/" in path
+    if host == "bandcamp.com" or host.endswith(".bandcamp.com"):
+        return "/album/" in path
+    if host == "vimeo.com" or host.endswith(".vimeo.com"):
+        parts = [part for part in path.split("/") if part]
+        return len(parts) >= 2 and parts[0] in {"album", "showcase"}
+    return False
 
 
 def lookup_failure_reason(detail: str, *, youtube: bool) -> str:

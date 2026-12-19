@@ -6,7 +6,14 @@ from typing import Any
 
 from discord.ext.commands.view import StringView
 
-from ebilbot.domain.media import allowlisted_page_url, lookup_failure_reason, parse_media_request, track_block_reason
+from ebilbot.domain.media import (
+    allowlisted_page_url,
+    is_playlist_url,
+    lookup_failure_reason,
+    parse_media_request,
+    track_block_reason,
+)
+from ebilbot.integrations.media import tracks_from_playlist_info
 from ebilbot.features.settings_panel import SettingsPanel
 from tests.fakes import FakeChannel, FakeCtx, FakeGuild
 
@@ -43,6 +50,38 @@ def test_media_request_rejects_unknown_and_unsafe_urls() -> None:
     assert "списка" in rejected
     local = parse_media_request("http://localhost/secret")
     assert isinstance(local, str)
+
+
+def test_playlist_links_stay_on_the_allowlist() -> None:
+    assert is_playlist_url("https://www.youtube.com/playlist?list=PLabc")
+    assert is_playlist_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLabc")
+    assert is_playlist_url("https://soundcloud.com/artist/sets/demo")
+    assert is_playlist_url("https://artist.bandcamp.com/album/demo")
+    assert is_playlist_url("https://vimeo.com/album/123")
+    assert is_playlist_url("https://vimeo.com/showcase/123")
+    assert not is_playlist_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    assert not is_playlist_url("https://soundcloud.com/artist/track")
+    parsed = parse_media_request("https://www.youtube.com/playlist?list=PLabc")
+    assert not isinstance(parsed, str)
+    rejected = parse_media_request("https://open.spotify.com/playlist/abc")
+    assert isinstance(rejected, str)
+
+
+def test_playlist_extract_keeps_allowlisted_pages_and_caps_length() -> None:
+    entries = [
+        {"title": "One", "id": "aaaaaaaaaaa", "ie_key": "Youtube", "url": "aaaaaaaaaaa"},
+        {"title": "[Deleted video]", "webpage_url": "https://www.youtube.com/watch?v=bbbbbbbbbbb"},
+        {"title": "Offsite", "webpage_url": "https://example.com/track"},
+        {"title": "Two", "webpage_url": "https://www.youtube.com/watch?v=ccccccccccc"},
+    ]
+    tracks, truncated = tracks_from_playlist_info({"entries": entries})
+    assert [track.title for track in tracks] == ["One", "Two"]
+    untitled, _ = tracks_from_playlist_info(
+        {"entries": [{"url": "https://soundcloud.com/artist/world-on-fire", "ie_key": "Soundcloud"}]}
+    )
+    assert untitled[0].title == "world on fire"
+    assert tracks[0].page_url == "https://www.youtube.com/watch?v=aaaaaaaaaaa"
+    assert truncated == 0
 
 
 def test_live_and_long_tracks_are_blocked() -> None:

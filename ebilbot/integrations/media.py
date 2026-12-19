@@ -1,4 +1,4 @@
-"""Resolve an allowlisted page or a search phrase to one audio stream."""
+"""Resolve an allowlisted page, a playlist, or a search phrase to audio pages."""
 
 from __future__ import annotations
 
@@ -15,11 +15,19 @@ from typing import Any, Protocol, cast
 
 import discord
 
-from ebilbot.domain.media import MediaRequest, lookup_failure_reason, playback_source_allowed, track_block_reason
+from ebilbot.domain.media import (
+    MediaRequest,
+    is_playlist_url,
+    lookup_failure_reason,
+    playback_source_allowed,
+    track_block_reason,
+)
+from ebilbot.domain.queue import MAX_PLAYLIST_TRACKS, QueuedTrack
 
 logger = logging.getLogger(__name__)
 
 _EXTRACT_TIMEOUT_SECONDS = 30
+_PLAYLIST_TIMEOUT_SECONDS = 45
 _ALLOWED_EXTRACTORS = (
     "youtube",
     "youtube:clip",
@@ -33,6 +41,12 @@ _ALLOWED_EXTRACTORS = (
     "twitch:clips",
     "twitch:vod",
 )
+_PLAYLIST_EXTRACTORS = _ALLOWED_EXTRACTORS + (
+    "youtube:tab",
+    "youtube:playlist",
+    "soundcloud:set",
+    "vimeo:album",
+)
 
 
 @dataclass(frozen=True)
@@ -43,8 +57,18 @@ class ResolvedTrack:
     page_url: str
 
 
+@dataclass(frozen=True)
+class CollectedTracks:
+    """Pages accepted from one request, plus how many playlist items were cut."""
+
+    tracks: tuple[QueuedTrack, ...]
+    truncated: int = 0
+
+
 class MediaResolver(Protocol):
     async def resolve(self, request: MediaRequest) -> ResolvedTrack | str: ...
+
+    async def collect(self, request: MediaRequest) -> CollectedTracks | str: ...
 
 
 class YtDlpResolver:
@@ -65,6 +89,24 @@ class YtDlpResolver:
         except Exception as exc:
             logger.warning("Media lookup failed: %s", type(exc).__name__)
             return "Не удалось получить аудио по этому запросу."
+
+    async def collect(self, request: MediaRequest) -> CollectedTracks | str:
+        if request.url is not None and is_playlist_url(request.url):
+            try:
+                return await asyncio.wait_for(
+                    asyncio.to_thread(self._collect_playlist_sync, request.url),
+                    timeout=_PLAYLIST_TIMEOUT_SECONDS,
+                )
+            except TimeoutError:
+                logger.warning("Playlist lookup timed out")
+                return "Поиск занял слишком много времени. Попробуйте другую ссылку или запрос."
+            except Exception as exc:
+                logger.warning("Playlist lookup failed: %s", type(exc).__name__)
+                return "Не удалось получить аудио по этому запросу."
+        resolved = await self.resolve(request)
+        if isinstance(resolved, str):
+            return resolved
+        return CollectedTracks((QueuedTrack(resolved.title, resolved.page_url),))
 
     def _resolve_sync(self, request: MediaRequest) -> ResolvedTrack | str:
         import yt_dlp  # type: ignore[import-untyped]
@@ -106,18 +148,39 @@ class YtDlpResolver:
         headers = _safe_headers(entry.get("http_headers"))
         return ResolvedTrack(title=title, stream_url=stream_url, headers=headers, page_url=page_url)
 
+    def _collect_playlist_sync(self, url: str) -> CollectedTracks | str:
+        import yt_dlp
 
-def _ydl_options(cookies: Path | None, *, download: bool) -> dict[str, Any]:
+        options = _ydl_options(self.cookies, download=False, playlist=True)
+        try:
+            with yt_dlp.YoutubeDL(options) as ydl:
+                info = ydl.extract_info(url, download=False)
+        except Exception as exc:
+            logger.warning("Playlist lookup failed: %s", type(exc).__name__)
+            youtube = "youtu" in url
+            return lookup_failure_reason(str(exc), youtube=youtube)
+        if not isinstance(info, dict):
+            return "По этому запросу ничего не нашлось."
+        tracks, truncated = tracks_from_playlist_info(info)
+        if not tracks:
+            return "В этом плейлисте нет доступных треков из разрешённых сервисов."
+        return CollectedTracks(tuple(tracks), truncated)
+
+
+def _ydl_options(cookies: Path | None, *, download: bool, playlist: bool = False) -> dict[str, Any]:
     options: dict[str, Any] = {
         "format": "bestaudio/best",
-        "noplaylist": True,
+        "noplaylist": not playlist,
         "quiet": True,
         "no_warnings": True,
         "skip_download": not download,
         "socket_timeout": 15,
-        "allowed_extractors": list(_ALLOWED_EXTRACTORS),
+        "allowed_extractors": list(_PLAYLIST_EXTRACTORS if playlist else _ALLOWED_EXTRACTORS),
         "js_runtimes": _js_runtimes(),
     }
+    if playlist:
+        options["extract_flat"] = "in_playlist"
+        options["playlistend"] = MAX_PLAYLIST_TRACKS + 1
     if cookies is not None:
         options["cookiefile"] = str(cookies)
     return options
@@ -224,6 +287,72 @@ class PipedTrack(discord.AudioSource):
             logger.warning("Media ffmpeg cleanup failed")
         if not self._stderr.closed:
             self._stderr.close()
+
+
+def tracks_from_playlist_info(info: dict[str, Any]) -> tuple[list[QueuedTrack], int]:
+    """Turn a flat playlist extract into allowlisted pages."""
+
+    raw_entries = info.get("entries")
+    entries: list[object]
+    if isinstance(raw_entries, list):
+        entries = list(raw_entries)
+    elif raw_entries is None:
+        entries = [info]
+    else:
+        entries = list(raw_entries)
+    found: list[QueuedTrack] = []
+    seen: set[str] = set()
+    skipped = 0
+    for item in entries:
+        if not isinstance(item, dict):
+            skipped += 1
+            continue
+        page_url = _entry_page_url(item)
+        if page_url is None or page_url in seen:
+            skipped += 1
+            continue
+        title = _entry_title(item, page_url)
+        if title.casefold() in {"[deleted video]", "[private video]"}:
+            skipped += 1
+            continue
+        seen.add(page_url)
+        found.append(QueuedTrack(title, page_url))
+    truncated = 0
+    if len(found) > MAX_PLAYLIST_TRACKS:
+        truncated = len(found) - MAX_PLAYLIST_TRACKS
+        found = found[:MAX_PLAYLIST_TRACKS]
+    return found, truncated
+
+
+def _entry_title(entry: dict[str, Any], page_url: str) -> str:
+    for key in ("title", "track", "fulltitle"):
+        raw = entry.get(key)
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+    slug = page_url.rstrip("/").rsplit("/", 1)[-1]
+    cleaned = slug.replace("-", " ").replace("_", " ").strip()
+    return cleaned or "Без названия"
+
+
+def _entry_page_url(entry: dict[str, Any]) -> str | None:
+    for key in ("webpage_url", "original_url", "url"):
+        raw = entry.get(key)
+        if isinstance(raw, str) and playback_source_allowed(raw):
+            checked = raw.strip()
+            if is_playlist_url(checked):
+                continue
+            return checked
+    video_id = entry.get("id")
+    extractor = str(entry.get("ie_key") or entry.get("extractor") or entry.get("extractor_key") or "")
+    if isinstance(video_id, str) and video_id and "youtube" in extractor.casefold():
+        built = f"https://www.youtube.com/watch?v={video_id}"
+        if playback_source_allowed(built):
+            return built
+    if isinstance(video_id, str) and video_id.isdigit() and "vimeo" in extractor.casefold():
+        built = f"https://vimeo.com/{video_id}"
+        if playback_source_allowed(built):
+            return built
+    return None
 
 
 def _first_entry(info: dict[str, Any]) -> dict[str, Any] | None:
