@@ -10,6 +10,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
 from ebilbot.domain.audit import EVENT_TYPES, KNOWN_EVENT_KEYS, clip, event_title, resolve_event_key
+from ebilbot.domain.radio import ROTATION, SELECTABLE, STATION_INDEX, Station
 from ebilbot.domain.twitch import default_twitch_message, extract_channel_name
 from ebilbot.store import StateStore
 
@@ -17,7 +18,8 @@ SECTION_AUDIT = "audit"
 SECTION_CHANNELS = "channels"
 SECTION_TWITCH = "twitch"
 SECTION_BOT = "bot"
-SECTIONS: frozenset[str] = frozenset({SECTION_AUDIT, SECTION_CHANNELS, SECTION_TWITCH, SECTION_BOT})
+SECTION_RADIO = "radio"
+SECTIONS: frozenset[str] = frozenset({SECTION_AUDIT, SECTION_CHANNELS, SECTION_TWITCH, SECTION_BOT, SECTION_RADIO})
 
 CONTROL_SECTION = "ebil:panel:section"
 CONTROL_AUDIT_CHANNEL = "ebil:audit:channel"
@@ -37,6 +39,9 @@ CONTROL_SYSTEM_CHANNEL = "ebil:bot:system"
 CONTROL_SYSTEM_RESET = "ebil:bot:system_reset"
 CONTROL_RADIO_CHANNEL = "ebil:bot:radio"
 CONTROL_RADIO_RESET = "ebil:bot:radio_reset"
+CONTROL_RADIO_PRIMARY = "ebil:radio:primary"
+CONTROL_RADIO_BACKUPS = "ebil:radio:backups"
+CONTROL_RADIO_DEFAULTS = "ebil:radio:defaults"
 CONTROL_CLEANUP_ON = "ebil:bot:cleanup_on"
 CONTROL_CLEANUP_OFF = "ebil:bot:cleanup_off"
 
@@ -74,6 +79,7 @@ class PanelSnapshot:
     twitch_destination_id: int | None
     system_channel_id: int | None
     radio_channel_id: int | None
+    radio_rotation: tuple[Station, ...]
     cleanup_enabled: bool
     cleanup_seconds: int
 
@@ -124,6 +130,8 @@ def normalize_section(raw: str) -> str:
         return SECTION_AUDIT
     if text in {SECTION_BOT, "бот", "система"}:
         return SECTION_BOT
+    if text in {SECTION_RADIO, "радио"}:
+        return SECTION_RADIO
     return SECTION_AUDIT
 
 
@@ -161,6 +169,7 @@ def take_snapshot(
         twitch_destination_id=destination,
         system_channel_id=store.system_channel(guild_id),
         radio_channel_id=store.radio_channel(guild_id),
+        radio_rotation=store.radio_rotation(guild_id),
         cleanup_enabled=cleanup.enabled,
         cleanup_seconds=cleanup.seconds,
     )
@@ -175,6 +184,8 @@ def controls_for(snapshot: PanelSnapshot) -> tuple[ControlSpec, ...]:
         items.extend(_twitch_controls(snapshot))
     elif section == SECTION_BOT:
         items.extend(_bot_controls())
+    elif section == SECTION_RADIO:
+        items.extend(_radio_controls(snapshot))
     else:
         items.extend(_audit_controls(snapshot))
     return tuple(items)
@@ -194,6 +205,19 @@ def render_panel(snapshot: PanelSnapshot, *, notice: str | None = None) -> Panel
     elif snapshot.section == SECTION_BOT:
         title = "🤖 Бот"
         lines.extend(_bot_lines(snapshot))
+    elif snapshot.section == SECTION_RADIO:
+        title = "📻 Настройки радио"
+        primary, *backups = snapshot.radio_rotation
+        channel = snapshot.radio_channel_id
+        lines.extend([
+            f"Основная станция: **{primary.name}**",
+            "Резервные станции: " + (" → ".join(item.name for item in backups) or "нет"),
+            "Канал голосовых команд: " + (f"<#{channel}>" if channel else "везде, где бот отвечает"),
+            "",
+            "При запуске `!радио` бот пробует основную станцию, затем резервные по порядку каталога.",
+            "Снимите все отметки во втором меню станций, чтобы отключить резерв.",
+            "Разовый выбор: `!радио sakura`. Список: `!радио_выбор`.",
+        ])
     else:
         title = "📜 Журнал сервера"
         lines.extend(_audit_lines(snapshot))
@@ -271,6 +295,23 @@ def apply_control(
     if custom_id == CONTROL_RADIO_RESET:
         store.set_radio_channel(guild_id, None)
         return PanelEffect(True, "Канал радио сброшен.")
+    if custom_id == CONTROL_RADIO_PRIMARY:
+        primary = STATION_INDEX.get(next(iter(values), ""))
+        if primary is None or len(values) != 1:
+            return PanelEffect(False, "Выберите одну станцию из каталога.")
+        backups = store.radio_rotation(guild_id)[1:]
+        store.set_radio_rotation(guild_id, (primary, *(item for item in backups if item != primary)))
+        return PanelEffect(True, f"При следующем запуске первой будет {primary.name}.")
+    if custom_id == CONTROL_RADIO_BACKUPS:
+        primary = store.radio_rotation(guild_id)[0]
+        if any(key not in STATION_INDEX or key == primary.key for key in values):
+            return PanelEffect(False, "Выберите резервные станции из каталога, кроме основной.")
+        selected = tuple(item for item in SELECTABLE if item.key in values)
+        store.set_radio_rotation(guild_id, (primary, *selected))
+        return PanelEffect(True, "Резервные станции сохранены." if selected else "Резерв отключён.")
+    if custom_id == CONTROL_RADIO_DEFAULTS:
+        store.set_radio_rotation(guild_id, ROTATION)
+        return PanelEffect(True, "Восстановлен стандартный порядок станций.")
     if custom_id == CONTROL_CLEANUP_ON:
         store.set_cleanup(guild_id, enabled=True)
         seconds = store.cleanup_settings(guild_id).seconds
@@ -352,6 +393,7 @@ def _section_spec(section: str) -> ControlSpec:
         OptionSpec(SECTION_CHANNELS, "Каналы", default=section == SECTION_CHANNELS, description="Где бот отвечает"),
         OptionSpec(SECTION_TWITCH, "Twitch", default=section == SECTION_TWITCH, description="Уведомления о стримах"),
         OptionSpec(SECTION_BOT, "Бот", default=section == SECTION_BOT, description="Система, радио, очистка"),
+        OptionSpec(SECTION_RADIO, "Радио", default=section == SECTION_RADIO, description="Станции и канал команд"),
     )
     return ControlSpec("select", CONTROL_SECTION, "Раздел", 0, options=options, min_values=1, max_values=1)
 
@@ -361,9 +403,31 @@ def _bot_controls() -> list[ControlSpec]:
         ControlSpec("channel", CONTROL_SYSTEM_CHANNEL, "Канал системных сообщений", 1),
         ControlSpec("button", CONTROL_SYSTEM_RESET, "Сбросить систему", 2, style="danger"),
         ControlSpec("channel", CONTROL_RADIO_CHANNEL, "Канал радио", 3),
-        ControlSpec("button", CONTROL_RADIO_RESET, "Сбросить радио", 2, style="secondary"),
+        ControlSpec("button", CONTROL_RADIO_RESET, "Сбросить канал радио", 2, style="secondary"),
         ControlSpec("button", CONTROL_CLEANUP_ON, "Очистка вкл", 4, style="primary"),
         ControlSpec("button", CONTROL_CLEANUP_OFF, "Очистка выкл", 4, style="danger"),
+    ]
+
+
+def _radio_controls(snapshot: PanelSnapshot) -> list[ControlSpec]:
+    primary, *backups = snapshot.radio_rotation
+    stations = tuple(
+        OptionSpec(item.key, item.name, default=item == primary, description=item.description)
+        for item in SELECTABLE
+    )
+    reserves = tuple(
+        OptionSpec(item.key, item.name, default=item in backups, description=item.description)
+        for item in SELECTABLE if item != primary
+    )
+    return [
+        ControlSpec("select", CONTROL_RADIO_PRIMARY, "Основная станция", 1, options=stations),
+        ControlSpec(
+            "select", CONTROL_RADIO_BACKUPS, "Резервные станции", 2,
+            options=reserves, min_values=0, max_values=len(reserves),
+        ),
+        ControlSpec("channel", CONTROL_RADIO_CHANNEL, "Канал голосовых команд", 3),
+        ControlSpec("button", CONTROL_RADIO_DEFAULTS, "Сбросить станции", 4),
+        ControlSpec("button", CONTROL_RADIO_RESET, "Сбросить канал радио", 4),
     ]
 
 

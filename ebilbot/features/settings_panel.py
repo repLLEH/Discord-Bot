@@ -59,12 +59,12 @@ class SettingsPanelFeature(Feature):
     )
     @commands.guild_only()
     @commands.has_permissions(administrator=True)
-    async def panel(self, ctx: commands.Context[Any]) -> None:
+    async def panel(self, ctx: commands.Context[Any], section: str = "audit") -> None:
         assert ctx.guild is not None
         snapshot = take_snapshot(
             self.services.store,
             ctx.guild.id,
-            "audit",
+            section,
             None,
             _names(ctx.guild, _snapshot_ids(self.services.store, ctx.guild.id)),
         )

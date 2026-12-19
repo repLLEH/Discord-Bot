@@ -11,12 +11,15 @@ from discord.ext import commands
 from ebilbot.command_guard import guard_interaction
 from ebilbot.domain.player import (
     CONTROL_LOUDER,
+    CONTROL_NEXT_STATION,
     CONTROL_PAUSE,
+    CONTROL_PREVIOUS_STATION,
     CONTROL_QUEUE,
     CONTROL_QUIETER,
     CONTROL_RESUME,
     CONTROL_SHUFFLE,
     CONTROL_SKIP,
+    CONTROL_STATION,
     CONTROL_STOP,
     VOLUME_STEP,
     PlayerSnapshot,
@@ -26,6 +29,7 @@ from ebilbot.domain.player import (
     step_volume,
     volume_reply,
 )
+from ebilbot.domain.radio import OPUS_RECORD, SELECTABLE, STATION_INDEX, adjacent_station
 from ebilbot.features.voice import VoiceFeature, _render_queue
 from ebilbot.registry import Feature, registry
 
@@ -62,12 +66,7 @@ class PlayerPanelFeature(Feature):
         if voice_cog is None:
             await ctx.reply("❌ Плеер сейчас недоступен.")
             return
-        snapshot = snapshot_for(self.services.store, voice_cog, ctx.guild)
-        text = render_player_panel(snapshot)
-        view = PlayerPanel(self.bot, self.services, ctx.guild.id)
-        sent = await ctx.reply(embed=_embed(text), view=view)
-        view.remember_message(sent)
-        voice_cog.session_for(ctx.guild.id).panel_message = _PanelMessage(sent, view, ctx.guild)
+        await show_player_panel(ctx, voice_cog)
 
     @commands.command(name="громкость", aliases=["volume"], brief="показать или задать громкость плеера")
     @commands.guild_only()
@@ -91,12 +90,28 @@ class PlayerPanelFeature(Feature):
             await voice_cog.refresh_player_panel(ctx.guild.id)
 
 
+async def show_player_panel(
+    ctx: commands.Context[Any], voice_cog: VoiceFeature, status: discord.Message | None = None
+) -> None:
+    assert ctx.guild is not None
+    view = PlayerPanel(voice_cog, ctx.guild)
+    embed = _embed(render_player_panel(view.snapshot()))
+    if status is None:
+        sent = await ctx.reply(embed=embed, view=view)
+    else:
+        await status.edit(content=None, embed=embed, view=view)
+        sent = status
+    view.remember_message(sent)
+    voice_cog.session_for(ctx.guild.id).panel_message = _PanelMessage(sent, view, ctx.guild)
+
+
 class PlayerPanel(discord.ui.View):
-    def __init__(self, bot: Any, services: Any, guild_id: int) -> None:
+    def __init__(self, voice_cog: VoiceFeature, guild: discord.Guild) -> None:
         super().__init__(timeout=_PANEL_SECONDS)
-        self.bot = bot
-        self.services = services
-        self.guild_id = guild_id
+        self.voice_cog = voice_cog
+        self.services = voice_cog.services
+        self.guild = guild
+        self.guild_id = guild.id
         self.panel_message: Any = None
         self.rebuild()
 
@@ -105,16 +120,14 @@ class PlayerPanel(discord.ui.View):
 
     def rebuild(self) -> None:
         self.clear_items()
-        for spec in player_buttons(self.snapshot()):
+        snapshot = self.snapshot()
+        for spec in player_buttons(snapshot):
             self.add_item(PlayerButton(spec.custom_id, spec.label, spec.style, spec.row))
+        if snapshot.radio:
+            self.add_item(StationSelect(snapshot.title))
 
     def snapshot(self) -> PlayerSnapshot:
-        voice_cog = _voice_cog(self.bot)
-        guild = self.bot.get_guild(self.guild_id)
-        volume = self.services.store.player_volume(self.guild_id)
-        if voice_cog is None or guild is None:
-            return PlayerSnapshot(None, 0, volume, False, False, False)
-        return snapshot_for(self.services.store, voice_cog, guild)
+        return snapshot_for(self.services.store, self.voice_cog, self.guild)
 
     async def on_timeout(self) -> None:
         message = self.panel_message
@@ -126,42 +139,53 @@ class PlayerPanel(discord.ui.View):
                 logger.info("Could not delete expired player panel guild=%s", self.guild_id)
             except Exception as exc:
                 logger.error("Player panel timeout failed: %s", type(exc).__name__)
-        voice_cog = _voice_cog(self.bot)
-        if voice_cog is not None:
-            session = voice_cog.session_for(self.guild_id)
-            if session.panel_message is not None:
-                session.panel_message = None
+        session = self.voice_cog.session_for(self.guild_id)
+        if getattr(session.panel_message, "view", None) is self:
+            session.panel_message = None
 
     @guard_interaction
-    async def handle(self, interaction: discord.Interaction[Any], custom_id: str) -> None:
+    async def handle(
+        self, interaction: discord.Interaction[Any], custom_id: str, station_key: str = ""
+    ) -> None:
         blocked = _guard(interaction, self.guild_id, self.services)
         if blocked is not None:
             await interaction.response.send_message(blocked, ephemeral=True)
             return
-        voice_cog = _voice_cog(self.bot)
-        if voice_cog is None:
-            await interaction.response.send_message("❌ Плеер сейчас недоступен.", ephemeral=True)
+        voice_cog = self.voice_cog
+        session = voice_cog.session_for(self.guild_id)
+        if getattr(session.panel_message, "view", None) is not self:
+            await interaction.response.send_message("Эта панель устарела. Откройте `!плеер`.", ephemeral=True)
             return
         guild = interaction.guild
         voice = None if guild is None else guild.voice_client
         if custom_id == CONTROL_QUEUE:
-            session = voice_cog.session_for(self.guild_id)
             await interaction.response.send_message(_render_queue(session), ephemeral=True)
             return
-        needs_voice = custom_id in {
-            CONTROL_PAUSE,
-            CONTROL_RESUME,
-            CONTROL_SKIP,
-            CONTROL_STOP,
-            CONTROL_SHUFFLE,
-            CONTROL_QUIETER,
-            CONTROL_LOUDER,
-        }
-        if needs_voice and not _same_voice(interaction, voice):
+        if not _same_voice(interaction, voice):
             await interaction.response.send_message(
                 "Зайдите в голосовой канал бота, чтобы управлять плеером.",
                 ephemeral=True,
             )
+            return
+        if custom_id in {CONTROL_STATION, CONTROL_PREVIOUS_STATION, CONTROL_NEXT_STATION}:
+            current = session.radio
+            if current is None or (current not in SELECTABLE and current != OPUS_RECORD):
+                await interaction.response.send_message("Сначала включите радио.", ephemeral=True)
+                return
+            if custom_id == CONTROL_STATION:
+                station = STATION_INDEX.get(station_key)
+                if station is None:
+                    await interaction.response.send_message("Станция не найдена.", ephemeral=True)
+                    return
+            else:
+                station = adjacent_station(current, 1 if custom_id == CONTROL_NEXT_STATION else -1)
+            await interaction.response.defer()
+            # A dead stream shouldn't leave listeners without the previous station or controls.
+            choices = (station,) if station == current else (station, current)
+            notice = await voice_cog.tune_radio(self.guild_id, voice, choices)
+            if notice is None and session.radio != station:
+                notice = f"Не удалось включить {station.name}. Вернулся к {current.name}."
+            await self._redraw(interaction, notice)
             return
         if custom_id == CONTROL_SKIP:
             await interaction.response.defer()
@@ -196,7 +220,7 @@ class PlayerPanel(discord.ui.View):
         if callable(edit):
             await edit(embed=_embed(text), view=self)
 
-    async def _redraw(self, interaction: discord.Interaction[Any], notice: str) -> None:
+    async def _redraw(self, interaction: discord.Interaction[Any], notice: str | None) -> None:
         self.remember_message(interaction.message or self.panel_message)
         self.rebuild()
         text = render_player_panel(self.snapshot(), notice=notice)
@@ -207,6 +231,29 @@ class PlayerPanel(discord.ui.View):
                 await interaction.response.edit_message(embed=_embed(text), view=self)
         except discord.HTTPException:
             logger.warning("Player panel update failed guild=%s", self.guild_id, exc_info=True)
+
+
+class StationSelect(discord.ui.Select[PlayerPanel]):
+    def __init__(self, current: str | None) -> None:
+        super().__init__(
+            custom_id=CONTROL_STATION,
+            placeholder="Выбрать радиостанцию",
+            row=2,
+            options=[
+                discord.SelectOption(
+                    label=station.name,
+                    value=station.key,
+                    emoji=station.emoji,
+                    description=station.description,
+                    default=station.name == current,
+                )
+                for station in SELECTABLE
+            ],
+        )
+
+    async def callback(self, interaction: discord.Interaction[Any]) -> None:
+        if self.view is not None:
+            await self.view.handle(interaction, CONTROL_STATION, self.values[0])
 
 
 class PlayerButton(discord.ui.Button["PlayerPanel"]):
@@ -249,13 +296,16 @@ def snapshot_for(store: Any, voice_cog: VoiceFeature, guild: Any) -> PlayerSnaps
     session = voice_cog.session_for(guild.id)
     voice = getattr(guild, "voice_client", None)
     title = None if session.queue.current is None else session.queue.current.title
+    if session.radio is not None:
+        title = session.radio.name
     return PlayerSnapshot(
         title=title,
         queued=len(session.queue.upcoming),
         volume=store.player_volume(guild.id),
         paused=bool(getattr(voice, "is_paused", lambda: False)()),
         playing=bool(getattr(voice, "is_playing", lambda: False)()),
-        radio=session.radio,
+        radio=session.radio is not None,
+        opus=isinstance(getattr(voice, "source", None), discord.FFmpegOpusAudio),
     )
 
 
@@ -276,6 +326,8 @@ def _guard(interaction: discord.Interaction[Any], guild_id: int, services: Any) 
         return "Эта панель открыта на другом сервере."
     chosen = services.store.radio_channel(guild_id)
     channel_id = None if interaction.channel is None else interaction.channel.id
+    if channel_id is None or not services.store.allows(guild_id, channel_id):
+        return "Команды бота недоступны в этом канале."
     if chosen is not None and channel_id != chosen:
         return f"Голосовые команды доступны в <#{chosen}>."
     return None
