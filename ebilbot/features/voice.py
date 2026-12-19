@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shlex
 from typing import Any
 
 import discord
 from discord.ext import commands
 
 from ebilbot.command_guard import log_failure, safe_reply
+from ebilbot.domain.media import parse_media_request
 from ebilbot.domain.radio import (
     DEBUG_STREAM_URL,
     DEBUG_VARIANTS,
@@ -24,6 +26,7 @@ from ebilbot.domain.radio import (
     TEST_WAIT_SECONDS,
     resolve_station,
 )
+from ebilbot.integrations.media import ResolvedTrack
 from ebilbot.registry import Feature, registry
 
 logger = logging.getLogger(__name__)
@@ -40,7 +43,7 @@ class VoiceFeature(Feature):
         chosen = self.services.store.radio_channel(ctx.guild.id)
         if chosen is None or ctx.channel.id == chosen:
             return True
-        await ctx.reply(f"Команды радио доступны в <#{chosen}>.")
+        await ctx.reply(f"Голосовые команды доступны в <#{chosen}>.")
         return False
 
     @commands.command(name="join", aliases=["подключиться"], brief="подключиться к вашему голосовому каналу")
@@ -85,6 +88,29 @@ class VoiceFeature(Feature):
             await ctx.reply("⏹️ Воспроизведение остановлено")
             return
         await ctx.reply("❌ Ничего не воспроизводится")
+
+    @commands.command(name="play", aliases=["играть", "музыка"], brief="включить трек по ссылке или названию")
+    @commands.guild_only()
+    async def play(self, ctx: commands.Context[Any], *, query: str) -> None:
+        parsed = parse_media_request(query)
+        if isinstance(parsed, str):
+            await ctx.reply(parsed)
+            return
+        voice = await self._ensure_playback(ctx)
+        if voice is None:
+            return
+        status = await ctx.send("🔄 Ищу аудио...")
+        resolved = await self.services.media.resolve(parsed)
+        if isinstance(resolved, str):
+            await status.edit(content=f"❌ {resolved}")
+            return
+        playing = await self._attempt(voice, resolved.stream_url, _stream_options(resolved), resolved.title)
+        if not playing:
+            await status.edit(content="❌ Не удалось начать воспроизведение.")
+            return
+        embed = discord.Embed(title="🎵 Сейчас играет", description=resolved.title, color=0x00FF00)
+        embed.add_field(name="Команды", value="`!stop` — остановить", inline=True)
+        await status.edit(content="", embed=embed)
 
     @commands.command(name="radio", aliases=["радио"], brief="включить первую доступную станцию")
     @commands.guild_only()
@@ -310,6 +336,14 @@ class VoiceFeature(Feature):
             if voice.is_playing():
                 voice.stop()
             return False
+
+
+def _stream_options(track: ResolvedTrack) -> dict[str, str]:
+    before = STABLE_FFMPEG["before_options"]
+    if track.headers:
+        packed = "".join(f"{key}: {value}\r\n" for key, value in track.headers.items())
+        before = f"{before} -headers {shlex.quote(packed)}"
+    return {"before_options": before, "options": STABLE_FFMPEG["options"]}
 
 
 def _ffmpeg_source(url: str, options: dict[str, str], *, opus: bool) -> discord.AudioSource:

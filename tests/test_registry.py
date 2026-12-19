@@ -23,6 +23,7 @@ EXPECTED = {
     "join",
     "leave",
     "stop",
+    "play",
     "radio",
     "radio_simple",
     "radio_select",

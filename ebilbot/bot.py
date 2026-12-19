@@ -46,6 +46,7 @@ class EbilBot(commands.Bot):
     async def setup_hook(self) -> None:
         session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20))
         self.services = build_services(self.settings, AiohttpHttpClient(session))
+        _warn_if_voice_crypto_is_incompatible()
         await self.load_features()
 
     async def load_features(self) -> None:
@@ -166,6 +167,27 @@ class EbilBot(commands.Bot):
             await message.add_reaction("👋")
         except discord.HTTPException:
             logger.debug("Could not add a mention reaction", exc_info=True)
+
+
+def _warn_if_voice_crypto_is_incompatible() -> None:
+    """discord.py 2.7.1 cannot finish DAVE with davey 0.2: the bot joins and stays silent."""
+
+    try:
+        from importlib.metadata import version
+
+        installed = version("davey")
+    except Exception:
+        logger.error("davey is not installed; voice playback will fail")
+        return
+    parts = installed.split(".")
+    try:
+        major = int(parts[0])
+        minor = int(parts[1])
+    except (IndexError, ValueError):
+        logger.error("davey version is unreadable; voice playback may stay silent")
+        return
+    if major != 0 or minor >= 2:
+        logger.error("davey %s is incompatible with discord.py 2.7 voice; install davey<0.2", installed)
 
 
 def _logged_command_name(context: commands.Context[Any]) -> str:

@@ -70,11 +70,12 @@ class SettingsPanelFeature(Feature):
         )
         text = render_panel(snapshot)
         view = SettingsPanel(self.services, ctx.guild.id, snapshot, None)
-        await ctx.reply(
+        sent = await ctx.reply(
             "Панель в этом канале. Нажимать может только администратор.",
             embed=_embed(text.title, text.description),
             view=view,
         )
+        view.remember_message(sent)
 
 
 class SettingsPanel(discord.ui.View):
@@ -90,8 +91,24 @@ class SettingsPanel(discord.ui.View):
         self.guild_id = guild_id
         self.section = snapshot.section
         self.twitch_channel_id = twitch_channel_id
+        self.panel_message: Any = None
         for spec in controls_for(snapshot):
             self.add_item(_component(spec))
+
+    def remember_message(self, message: object) -> None:
+        self.panel_message = message
+
+    async def on_timeout(self) -> None:
+        message = self.panel_message
+        delete = getattr(message, "delete", None)
+        if not callable(delete):
+            return
+        try:
+            await delete()
+        except discord.HTTPException:
+            logger.info("Could not delete expired settings panel guild=%s", self.guild_id)
+        except Exception as exc:
+            logger.error("Settings panel timeout failed: %s", type(exc).__name__)
 
     @guard_interaction
     async def handle(self, interaction: discord.Interaction[Any], custom_id: str, values: tuple[str, ...]) -> None:
@@ -195,6 +212,7 @@ class SettingsPanel(discord.ui.View):
         )
         text = render_panel(snapshot, notice=notice)
         view = SettingsPanel(self.services, self.guild_id, snapshot, twitch_channel_id)
+        view.remember_message(interaction.message or self.panel_message)
         try:
             await interaction.response.edit_message(embed=_embed(text.title, text.description), view=view)
         except discord.HTTPException:
