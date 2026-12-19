@@ -20,7 +20,7 @@ ebilbot/bot.py           intents, prefix, on_message, on_command_error
         class SomethingFeature(Feature)   discord.py Cog
                 │
                 ├─ ebilbot/domain/         чистые функции, их тестируют без Discord
-                └─ ebilbot/integrations/   HTTP к OpenWeather, CoinPaprika, Twitch
+                └─ ebilbot/integrations/   HTTP к Open-Meteo, CoinPaprika, Twitch
 ```
 
 ## Слои

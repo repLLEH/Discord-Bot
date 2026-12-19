@@ -2,28 +2,39 @@
 
 from __future__ import annotations
 
-from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Any
 from zoneinfo import ZoneInfo
 
-WEATHER_EMOJIS: dict[str, str] = {
-    "ясно": "☀️",
-    "малооблачно": "⛅",
-    "переменная облачность": "☁️",
-    "облачно": "☁️",
-    "пасмурно": "☁️",
-    "небольшой дождь": "🌦️",
-    "дождь": "🌧️",
-    "сильный дождь": "🌧️",
-    "ливень": "🌧️",
-    "небольшой снег": "🌨️",
-    "снег": "❄️",
-    "сильный снег": "❄️",
-    "туман": "🌫️",
-    "гроза": "⛈️",
-    "морось": "🌦️",
+WMO_CONDITIONS = {
+    0: "☀️ Ясно",
+    1: "⛅ Малооблачно",
+    2: "☁️ Переменная облачность",
+    3: "☁️ Пасмурно",
+    45: "🌫️ Туман",
+    48: "🌫️ Туман с изморозью",
+    51: "🌦️ Слабая морось",
+    53: "🌦️ Морось",
+    55: "🌦️ Сильная морось",
+    56: "🌧️ Слабая ледяная морось",
+    57: "🌧️ Сильная ледяная морось",
+    61: "🌦️ Небольшой дождь",
+    63: "🌧️ Дождь",
+    65: "🌧️ Сильный дождь",
+    66: "🌧️ Слабый ледяной дождь",
+    67: "🌧️ Сильный ледяной дождь",
+    71: "🌨️ Небольшой снег",
+    73: "❄️ Снег",
+    75: "❄️ Сильный снег",
+    77: "❄️ Снежные зёрна",
+    80: "🌦️ Небольшой ливень",
+    81: "🌧️ Ливень",
+    82: "🌧️ Сильный ливень",
+    85: "🌨️ Небольшой снегопад",
+    86: "❄️ Сильный снегопад",
+    95: "⛈️ Гроза",
+    96: "⛈️ Гроза с мелким градом",
+    99: "⛈️ Гроза с крупным градом",
 }
 
 
@@ -59,67 +70,26 @@ def resolve_city(raw: str) -> tuple[str, str]:
     return original, original.title()
 
 
-def weather_emoji(description: str) -> str:
-    lowered = description.lower()
-    for key, emoji in WEATHER_EMOJIS.items():
-        if key in lowered:
-            return emoji
-    return ""
+@dataclass(frozen=True)
+class DailyForecast:
+    low: float
+    high: float
+    code: int | None
+    wind: float | None
 
 
-def format_forecast(payload: dict[str, Any], tz: ZoneInfo, today: date | None = None) -> str:
-    items = payload.get("list")
-    if not isinstance(items, list):
-        return "❌ Данные недоступны"
+def format_forecast(forecast: dict[date, DailyForecast], tz: ZoneInfo, today: date | None = None) -> str:
     current = today or datetime.now(tz).date()
     blocks: list[str] = []
     for label, day in (("Сегодня", current), ("Завтра", current + timedelta(days=1))):
-        block = _day_block([item for item in items if isinstance(item, dict)], day, tz, label)
-        if block:
-            blocks.append(block)
+        item = forecast.get(day)
+        if item is None:
+            continue
+        summary = WMO_CONDITIONS.get(item.code, "Нет данных об условиях") if item.code is not None else ""
+        block = f"📅 **{label}**\n🌡️ **{round(item.low)}°C** ... **{round(item.high)}°C**"
+        if summary:
+            block += f"  **|**  {summary}"
+        if item.wind is not None:
+            block += f"\n💨 Ветер: **{round(item.wind, 1)} м/с**"
+        blocks.append(block)
     return "\n\n".join(blocks) if blocks else "❌ Данные недоступны"
-
-
-def _item_date(item: dict[str, Any], tz: ZoneInfo) -> date | None:
-    raw = item.get("dt")
-    if not isinstance(raw, (int, float)):
-        return None
-    return datetime.fromtimestamp(raw, tz).date()
-
-
-def _day_block(items: list[dict[str, Any]], day: date, tz: ZoneInfo, label: str) -> str | None:
-    forecasts = [item for item in items if _item_date(item, tz) == day]
-    if not forecasts:
-        return None
-    minimums: list[int] = []
-    maximums: list[int] = []
-    descriptions: list[str] = []
-    speeds: list[float] = []
-    for item in forecasts:
-        main = item.get("main")
-        if isinstance(main, dict):
-            low = main.get("temp_min")
-            high = main.get("temp_max")
-            if isinstance(low, (int, float)):
-                minimums.append(round(float(low)))
-            if isinstance(high, (int, float)):
-                maximums.append(round(float(high)))
-        weather = item.get("weather")
-        if isinstance(weather, list) and weather and isinstance(weather[0], dict):
-            description = weather[0].get("description")
-            if isinstance(description, str) and description:
-                descriptions.append(description)
-        wind = item.get("wind")
-        if isinstance(wind, dict) and isinstance(wind.get("speed"), (int, float)):
-            speeds.append(float(wind["speed"]))
-    if not minimums or not maximums or not descriptions:
-        return None
-    common = Counter(descriptions).most_common(1)[0][0]
-    emoji = weather_emoji(common)
-    summary = f"{emoji} {common.capitalize()}".strip()
-    average_wind = round(sum(speeds) / len(speeds), 1) if speeds else 0.0
-    return (
-        f"📅 **{label}**\n"
-        f"🌡️ **{min(minimums)}°C** ... **{max(maximums)}°C**  **|**  {summary}\n"
-        f"💨 Ветер: **{average_wind} м/с**"
-    )

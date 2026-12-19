@@ -340,7 +340,6 @@ def test_deploy_workflow_stays_off_pull_requests_and_bot_secrets() -> None:
     assert "continue-on-error" not in text
     for name in (
         "DISCORD_TOKEN",
-        "OPENWEATHER_API_KEY",
         "TWITCH_CLIENT_ID",
         "TWITCH_CLIENT_SECRET",
     ):

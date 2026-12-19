@@ -74,7 +74,7 @@ Unit в репозитории — `deploy/ebilbot.service`. На сервер �
 
 Пока обязательных секретов нет, job `VPS` падает до SSH и сервер не трогает. `CI`, `Python` и `Security` от этого не зависят.
 
-Не создавайте секреты `DISCORD_TOKEN`, `OPENWEATHER_API_KEY`, `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET` для этого workflow.
+Не создавайте секреты `DISCORD_TOKEN`, `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET` для этого workflow.
 
 ## Что делает выкладка
 

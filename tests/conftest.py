@@ -14,7 +14,6 @@ from tests.fakes import FakeHttp
 def make_settings(tmp_path: Path) -> Settings:
     return Settings(
         discord_token="test-token",
-        openweather_api_key="weather-key",
         twitch_client_id="twitch-id",
         twitch_client_secret="twitch-secret",
         data_path=tmp_path / "state.json",

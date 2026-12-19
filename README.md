@@ -8,7 +8,7 @@
 
 - Python 3.11 или новее
 - Токен приложения Discord и включённые intents **Message Content** и **Server Members** в [портале разработчика](https://discord.com/developers/applications). Второй нужен журналу: без него Discord не присылает вход, выход и смену ника или ролей
-- Для `!погода` — ключ OpenWeatherMap
+- Для `!погода` — доступ по HTTPS к [Open-Meteo](https://open-meteo.com/). Ключ API не нужен
 - Для `!twitch` — `TWITCH_CLIENT_ID` и `TWITCH_CLIENT_SECRET` приложения на [dev.twitch.tv](https://dev.twitch.tv/console)
 - Для радио и `!play` — `ffmpeg` в `PATH`. Пакеты `PyNaCl` и `davey` ставятся вместе с зависимостями: без `davey` discord.py 2.7 не поднимает голос. Нужен `davey` 0.1.7 и строго ниже 0.2: с `davey` 0.2 discord.py 2.7.1 заходит в канал и молчит
 - Для ссылок и поиска YouTube: пакет `yt-dlp[default]` из `requirements.txt` (в нём скрипты `yt-dlp-ejs`), Deno 2.3 или новее в `PATH` процесса, исходящий HTTPS. На VPS Deno ставит выкладка в каталог бота `.deno/bin`. Домашний Deno служба не видит: у unit включены `ProtectHome` и свой `PATH`. С адреса датацентра YouTube часто отвечает «Sign in to confirm you’re not a bot». Тогда на сервер кладут Netscape-файл cookies экспортированной сессии браузера и путь в `YOUTUBE_COOKIES`. Файл не коммитят и не присылают в чат. Без cookies поиск по названию может уйти на SoundCloud, а прямая ссылка YouTube не заиграет
@@ -31,7 +31,6 @@ cp .env.example .env
 | Переменная | Обязательна | Смысл |
 | --- | --- | --- |
 | `DISCORD_TOKEN` | да | Токен бота. Пустое значение останавливает процесс |
-| `OPENWEATHER_API_KEY` | для погоды | Ключ OpenWeatherMap |
 | `TWITCH_CLIENT_ID` | для Twitch | Client ID приложения Twitch |
 | `TWITCH_CLIENT_SECRET` | для Twitch | Client secret, grant `client_credentials` |
 | `COMMAND_PREFIX` | нет | Префикс, по умолчанию `!` |
@@ -46,7 +45,7 @@ cp .env.example .env
 
 В git не входят `.env`, каталог состояния `data/`, виртуальное окружение (`.venv/`, `venv/`), Deno в `.deno/` и файл `youtube-cookies.txt`. Остальной список — в `.gitignore`. Подписки Twitch, список каналов и настройки журнала, включая то, что меняет `!панель` (`!panel`, `!настройки`), сохраняются в `data/state.json` между перезапусками.
 
-Пустой `DISCORD_TOKEN` останавливает процесс с кодом 1. Неизвестная `TIMEZONE` или нечисловой интервал дают код 2 и сообщение в лог, без частичного старта. Не логируйте токен, query-параметр `appid` и заголовок `Authorization`.
+Пустой `DISCORD_TOKEN` останавливает процесс с кодом 1. Неизвестная `TIMEZONE` или нечисловой интервал дают код 2 и сообщение в лог, без частичного старта. Не логируйте токен, параметры запросов и заголовок `Authorization`.
 
 ## Запуск
 

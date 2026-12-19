@@ -43,7 +43,6 @@ CodeQL для Python не включён. В `main` нет исходников 
 Секреты бота живут только в `.env` на машине, где он запущен. `ci.yml`, `python.yml` и `security.yml` не читают `secrets.*` и не создают `.env`. `deploy.yml` читает только параметры SSH: `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`, `VPS_KNOWN_HOSTS`, и при необходимости `VPS_PORT` и `VPS_APP_DIR`. Не добавляйте в workflow и не передавайте шагам:
 
 - `DISCORD_TOKEN`;
-- `OPENWEATHER_API_KEY`;
 - `TWITCH_CLIENT_ID` и `TWITCH_CLIENT_SECRET`;
 - строки подключения к базе и пароли;
 - OAuth-токены, персональные access token, ключи публикации пакетов;

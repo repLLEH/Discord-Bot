@@ -2,14 +2,13 @@
 
 Секреты читаются только из окружения. Файл `.env` в git не входит (см. `.gitignore`). В репозитории лежит `.env.example` с пустыми значениями.
 
-`Settings.__repr__` не печатает токен и ключи. Не логируйте `settings.discord_token`, query-параметр `appid` и заголовок `Authorization`.
+`Settings.__repr__` не печатает токен и ключи. Не логируйте `settings.discord_token`, параметры запросов и заголовок `Authorization`.
 
 ## Переменные
 
 | Переменная | Обязательна | По умолчанию | Смысл |
 | --- | --- | --- | --- |
 | `DISCORD_TOKEN` | да, иначе процесс завершается с кодом 1 | пусто | Токен бота |
-| `OPENWEATHER_API_KEY` | для `!погода` и части `!тест` | пусто | Ключ OpenWeatherMap |
 | `TWITCH_CLIENT_ID` | для Twitch, вместе с секретом | пусто | Приложение на dev.twitch.tv |
 | `TWITCH_CLIENT_SECRET` | для Twitch | пусто | Client credentials, не пользовательский OAuth |
 | `COMMAND_PREFIX` | нет | `!` | Префикс. Регистр префикса важен, регистр имени команды — нет |
@@ -48,7 +47,7 @@ YouTube для `!play` требует сразу несколько вещей. 
 
 ## Внешние API
 
-- Погода: `https://api.openweathermap.org/data/2.5/forecast`, `units=metric`, `lang=ru`.
+- Погода: [Open-Meteo](https://open-meteo.com/), без ключа. Для `!погода <город>` бот ищет координаты через `https://geocoding-api.open-meteo.com/v1/search` с `language=ru`. Для четырёх городов по умолчанию координаты уже известны. `https://api.open-meteo.com/v1/forecast` возвращает прогноз на сегодня и завтра по `TIMEZONE`: минимум и максимум температуры в °C, среднюю скорость ветра в м/с и код погоды WMO. Бот переводит код в русское описание с эмодзи. `!тест` проверяет получение прогноза для Москвы.
 - Котировки: CoinPaprika `tickers`, `search`, `global`. Ключ не нужен.
 - NASDAQ: запроса цены нет, только ссылка TradingView. Так мы не повторяем запасное «выдуманное» число из `bot_backup.py`.
 - Twitch: `POST https://id.twitch.tv/oauth2/token` с `grant_type=client_credentials`, затем Helix. Токен живёт в памяти. При ответе 401 клиент запрашивает новый и повторяет вызов один раз.

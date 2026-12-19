@@ -8,8 +8,15 @@ from discord.ext import commands
 
 from ebilbot.command_guard import log_failure, safe_reply
 from ebilbot.domain.weather import CITIES, format_forecast, resolve_city
-from ebilbot.phrases import NO_WEATHER_KEY, WEATHER_ERROR
+from ebilbot.integrations.weather import WeatherError
+from ebilbot.phrases import WEATHER_ERROR
 from ebilbot.registry import registry, Feature
+
+
+def _forecast_embed(title: str, hint: str = "") -> discord.Embed:
+    embed = discord.Embed(title=title, url="https://open-meteo.com/", color=0x87CEEB)
+    embed.set_footer(text=f"Данные предоставлены Open-Meteo{hint}")
+    return embed
 
 
 @registry.feature
@@ -19,10 +26,6 @@ class WeatherFeature(Feature):
 
     @commands.command(name="погода", aliases=["weather"], brief="прогноз на сегодня и завтра")
     async def weather(self, ctx: commands.Context[Any], *, city_name: str | None = None) -> None:
-        client = self.services.weather
-        if not client.configured:
-            await ctx.reply(NO_WEATHER_KEY)
-            return
         timezone = ZoneInfo(self.services.settings.timezone)
         try:
             if city_name:
@@ -35,28 +38,31 @@ class WeatherFeature(Feature):
 
     async def _reply_city(self, ctx: commands.Context[Any], city_name: str, timezone: ZoneInfo) -> None:
         query, display = resolve_city(city_name)
-        payload = await self.services.weather.forecast_by_city(query)
-        if not payload:
+        forecast = await self.services.weather.forecast_by_city(query)
+        if forecast is None:
             original = city_name.strip()
             await ctx.reply(f"❌ Не удалось найти город '{original}'. Проверьте правильность написания.")
             return
-        embed = discord.Embed(title=f"🌤️ Прогноз погоды для города {display}", color=0x87CEEB)
-        embed.add_field(name=f"🌍 **{display.upper()}**", value=format_forecast(payload, timezone), inline=False)
-        embed.set_footer(text="Данные предоставлены OpenWeatherMap")
+        embed = _forecast_embed(f"🌤️ Прогноз погоды для города {display}")
+        embed.add_field(name=f"🌍 **{display.upper()}**", value=format_forecast(forecast, timezone), inline=False)
         await ctx.reply(embed=embed)
 
     async def _reply_defaults(self, ctx: commands.Context[Any], timezone: ZoneInfo) -> None:
-        embed = discord.Embed(title="🌤️ Прогноз погоды на 2 дня", color=0x87CEEB)
+        embed = _forecast_embed(
+            "🌤️ Прогноз погоды на 2 дня",
+            f" • {self.services.settings.command_prefix}погода <город> для поиска погоды в вашем городе",
+        )
         for city in CITIES:
-            payload = await self.services.weather.forecast_by_coords(city.lat, city.lon)
-            if not payload:
+            try:
+                forecast = await self.services.weather.forecast_by_coords(city.lat, city.lon)
+            except WeatherError:
                 continue
             embed.add_field(
                 name=f"🌍 **{city.name.upper()}** {city.flag}",
-                value=format_forecast(payload, timezone),
+                value=format_forecast(forecast, timezone),
                 inline=False,
             )
-        embed.set_footer(
-            text="Данные предоставлены OpenWeatherMap • !погода <город> для поиска погоды в вашем городе"
-        )
+        if not embed.fields:
+            await ctx.reply(WEATHER_ERROR)
+            return
         await ctx.reply(embed=embed)

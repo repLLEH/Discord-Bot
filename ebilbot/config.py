@@ -51,7 +51,6 @@ class Settings:
     """Runtime configuration. Secrets stay out of ``repr``."""
 
     discord_token: str
-    openweather_api_key: str | None = None
     twitch_client_id: str | None = None
     twitch_client_secret: str | None = None
     command_prefix: str = "!"
@@ -83,7 +82,6 @@ class Settings:
             raise ValueError(f"Unknown TIMEZONE: {timezone}") from exc
         return cls(
             discord_token=os.getenv("DISCORD_TOKEN", "").strip(),
-            openweather_api_key=_optional("OPENWEATHER_API_KEY"),
             twitch_client_id=_optional("TWITCH_CLIENT_ID"),
             twitch_client_secret=_optional("TWITCH_CLIENT_SECRET"),
             command_prefix=_required_text("COMMAND_PREFIX", "!"),
