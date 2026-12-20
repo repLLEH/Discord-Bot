@@ -23,6 +23,8 @@ class HttpResult:
 
 
 class HttpClient(Protocol):
+    async def redirect_location(self, url: str) -> str | None: ...
+
     async def request_json(
         self,
         method: str,
@@ -41,6 +43,13 @@ class AiohttpHttpClient:
     def __init__(self, session: aiohttp.ClientSession) -> None:
         self._session = session
         self._closed = False
+
+    async def redirect_location(self, url: str) -> str | None:
+        """Return a redirect target for validation, never follow it automatically."""
+        async with self._session.head(url, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=5)) as response:
+            if response.status in {301, 302, 303, 307, 308}:
+                return response.headers.get("Location")
+            return None
 
     async def request_json(
         self,

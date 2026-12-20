@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock
 
 from discord.ext import commands
 
@@ -62,6 +63,9 @@ EXPECTED = {
     "лог вернуть",
     "лог список",
     "панель",
+    "бан",
+    "кик_афк",
+    "зал",
     "тест",
     "кэш",
     "обновить",
@@ -71,6 +75,20 @@ EXPECTED = {
 async def test_registry_loads_reference_commands(harness: Any) -> None:
     names = {command.qualified_name for command in harness.bot.walk_commands()}
     assert names == EXPECTED
+    assert harness.bot.tree.get_command("votemute") is not None
+
+
+async def test_startup_syncs_slash_commands_after_loading_features(tmp_path: Any, monkeypatch: Any) -> None:
+    bot = EbilBot(make_settings(tmp_path))
+
+    async def check_commands() -> None:
+        assert bot.tree.get_command("votemute") is not None
+
+    sync = AsyncMock(side_effect=check_commands)
+    monkeypatch.setattr(bot.tree, "sync", sync)
+    async with bot:
+        await bot.setup_hook()
+        sync.assert_awaited_once_with()
 
 
 async def test_aliases_resolve(harness: Any) -> None:
@@ -105,6 +123,7 @@ async def test_help_mentions_every_command_and_fits_embed(harness: Any) -> None:
         assert command.name in blob
     assert "!poll" in description
     assert "погода" in description
+    assert "/votemute" in description
 
 
 async def test_help_command_path(harness: Any) -> None:

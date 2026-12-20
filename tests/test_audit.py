@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import json
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
+
+import discord
+import pytest
 
 from ebilbot.domain.audit import (
     KNOWN_EVENT_KEYS,
@@ -126,6 +131,7 @@ def test_audit_settings_persist_and_ignore_unknown_keys(tmp_path: Path) -> None:
 
 class _Sink:
     def __init__(self) -> None:
+        self.guild = SimpleNamespace(id=42)
         self.sent: list[dict[str, Any]] = []
 
     async def send(self, **kwargs: Any) -> None:
@@ -274,3 +280,97 @@ async def test_listeners_honor_type_filter_and_skip_the_log_channel(harness: Any
         SimpleNamespace(channel=room),
     )
     assert len(sink.sent) == 4
+
+
+def _image(name: str = "photo.jpg", mime: str | None = "image/jpeg", size: int = 10) -> SimpleNamespace:
+    return SimpleNamespace(
+        filename=name,
+        content_type=mime,
+        size=size,
+        to_file=AsyncMock(return_value=discord.File(BytesIO(b"image"), filename=name)),
+    )
+
+
+def _deleted(*attachments: SimpleNamespace) -> SimpleNamespace:
+    cached = SimpleNamespace(content="текст фото", author=_Person("Ann"), attachments=attachments)
+    return SimpleNamespace(guild_id=42, channel_id=5, cached_message=cached)
+
+
+async def test_delete_filters_apply_before_any_image_download(harness: Any) -> None:
+    cog = _cog(harness)
+    image = _image()
+    payload = _deleted(image)
+    sink = _arm(harness, "message_edit")
+    await cog.on_raw_message_delete(payload)
+    store = harness.bot.services.store
+    store.set_audit_event(42, "message_delete", True)
+    store.set_audit_ignored(42, 3, True)
+    await cog.on_raw_message_delete(payload)
+    store.set_audit_ignored(42, 3, False)
+    payload.channel_id = 9
+    await cog.on_raw_message_delete(payload)
+    payload.channel_id = 5
+    sink.guild.id = 99
+    await cog.on_raw_message_delete(payload)
+    image.to_file.assert_not_awaited()
+    assert not sink.sent
+
+
+async def test_delete_uses_proxy_and_limits_total_image_bytes(harness: Any) -> None:
+    sink = _arm(harness, "message_delete")
+    not_image = _image("fake.jpg", "video/mp4")
+    huge = _image(size=9 * 1024**2)
+    photo = _image(size=6 * 1024**2)
+    over_budget = _image(size=3 * 1024**2)
+    png = _image("photo.PNG", None)
+    await _cog(harness).on_raw_message_delete(_deleted(not_image, huge, photo, over_budget, png))
+    assert len(sink.sent) == 1
+    assert "текст фото" in sink.sent[0]["embed"].description
+    assert [f.filename for f in sink.sent[0]["files"]] == ["photo.jpg", "photo.PNG"]
+    for image in (photo, png):
+        image.to_file.assert_awaited_once_with(use_cached=True)
+    for skipped in (not_image, huge, over_budget):
+        skipped.to_file.assert_not_awaited()
+    assert not harness.http.calls
+
+
+async def test_delete_image_count_is_bounded(harness: Any) -> None:
+    sink = _arm(harness, "message_delete")
+    images = [_image(f"{i}.jpg") for i in range(6)]
+    await _cog(harness).on_raw_message_delete(_deleted(*images))
+    assert len(sink.sent[0]["files"]) == 4
+    images[4].to_file.assert_not_awaited()
+
+
+async def test_delete_keeps_text_on_proxy_or_upload_failure(harness: Any, caplog: pytest.LogCaptureFixture) -> None:
+    sink = _arm(harness, "message_delete")
+    expired = _image()
+    expired.to_file.side_effect = RuntimeError("https://invalid/?token=secret")
+    await _cog(harness).on_raw_message_delete(_deleted(expired))
+    assert "files" not in sink.sent[0]
+    assert "текст фото" in sink.sent[0]["embed"].description
+
+    async def send(**kwargs: Any) -> None:
+        if "files" in kwargs:
+            raise RuntimeError("https://invalid/?token=secret")
+        sink.sent.append(kwargs)
+
+    sender = AsyncMock(side_effect=send)
+    _cog(harness).bot.get_channel = lambda _: SimpleNamespace(guild=sink.guild, send=sender)
+    await _cog(harness).on_raw_message_delete(_deleted(expired, _image()))
+    assert sender.await_count == 2
+    assert "текст фото" in sink.sent[-1]["embed"].description
+    assert "secret" not in caplog.text
+
+
+async def test_delete_respects_ignore_added_during_download(harness: Any) -> None:
+    sink = _arm(harness, "message_delete")
+    image = _image()
+
+    async def download(*, use_cached: bool) -> discord.File:
+        harness.bot.services.store.set_audit_ignored(42, 3, True)
+        return discord.File(BytesIO(b"image"), filename="picture.jpg")
+
+    image.to_file.side_effect = download
+    await _cog(harness).on_raw_message_delete(_deleted(image))
+    assert not sink.sent

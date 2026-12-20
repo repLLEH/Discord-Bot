@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Sequence
 from typing import Any
@@ -9,7 +10,6 @@ from typing import Any
 import discord
 from discord.ext import commands
 
-from ebilbot.command_guard import log_failure
 from ebilbot.domain.audit import (
     EVENT_TYPES,
     KNOWN_EVENT_KEYS,
@@ -29,18 +29,28 @@ from ebilbot.domain.audit import (
     voice_event_key,
 )
 from ebilbot.registry import Feature, registry
+from ebilbot.services import Services
 
 logger = logging.getLogger(__name__)
 
 _DELETE_COLOR = 0xED4245
 _CREATE_COLOR = 0x57F287
 _UPDATE_COLOR = 0xFEE75C
+_IMAGE_BYTES = 8 * 1024 * 1024
+_IMAGE_COUNT = 4
+_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"}
+_IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif")
 
 
 @registry.feature
 class AuditLogFeature(Feature):
     title = "📜 Журнал сервера"
     order = 75
+
+    def __init__(self, bot: commands.Bot, services: Services) -> None:
+        super().__init__(bot, services)
+        # During deletion bursts keep sending text, without queuing image buffers.
+        self._image_slots = asyncio.Semaphore(3)
 
     @commands.group(
         name="лог",
@@ -208,6 +218,7 @@ class AuditLogFeature(Feature):
             text,
             source_channel_ids=(payload.channel_id,),
             actor_id=_user_id(cached.author) if cached is not None else None,
+            attachments=getattr(cached, "attachments", ()),
         )
 
     @commands.Cog.listener()
@@ -399,6 +410,7 @@ class AuditLogFeature(Feature):
         *,
         source_channel_ids: tuple[int, ...] = (),
         actor_id: int | None = None,
+        attachments: Sequence[discord.Attachment] = (),
     ) -> None:
         if guild_id is None:
             return
@@ -411,17 +423,64 @@ class AuditLogFeature(Feature):
             return
         channel = self.bot.get_channel(settings.channel_id)
         send = getattr(channel, "send", None)
-        if not callable(send):
+        guild = getattr(channel, "guild", None)
+        if not callable(send) or guild is None or guild.id != guild_id:
             logger.info("Audit channel %s is not sendable for guild %s", settings.channel_id, guild_id)
             return
         text = description.strip()
         if len(text) > 4000:
             text = text[:3999] + "…"
         embed = discord.Embed(title=event_title(key), description=text, color=_color(key))
+        if attachments and not self._image_slots.locked():
+            async with self._image_slots:
+                files: list[discord.File] = []
+                try:
+                    files = await _cached_images(attachments)
+                    if files and settings == self.services.store.audit_settings(guild_id):
+                        await send(embed=embed, files=files)
+                        return
+                except Exception as exc:
+                    # Keep the text even when the bot lacks Attach Files. Never log signed URLs.
+                    logger.warning("Audit images guild=%s failed: %s", guild_id, type(exc).__name__)
+                finally:
+                    for file in files:
+                        file.close()
+                        file.fp.close()  # discord.File does not own the BytesIO from to_file.
+                if settings != self.services.store.audit_settings(guild_id):
+                    return
         try:
             await send(embed=embed)
         except Exception as exc:
-            log_failure(f"Audit log guild={guild_id} event={key}", exc)
+            logger.error("Audit log guild=%s event=%s failed: %s", guild_id, key, type(exc).__name__)
+
+
+async def _cached_images(attachments: Sequence[discord.Attachment]) -> list[discord.File]:
+    files: list[discord.File] = []
+    remaining = _IMAGE_BYTES
+    try:
+        async with asyncio.timeout(5):
+            for attachment in attachments:
+                if len(files) >= _IMAGE_COUNT:
+                    break
+                if not 0 < attachment.size <= remaining:
+                    continue
+                mime = attachment.content_type
+                if mime and mime.lower() not in _IMAGE_TYPES:
+                    continue
+                if not mime and not attachment.filename.lower().endswith(_IMAGE_SUFFIXES):
+                    continue
+                try:
+                    file = await attachment.to_file(use_cached=True)
+                except Exception:
+                    # Discord's proxy may already have expired this attachment.
+                    continue
+                if attachment.filename.startswith("SPOILER_"):
+                    file.spoiler = True
+                files.append(file)
+                remaining -= attachment.size
+    except TimeoutError:
+        pass
+    return files
 
 
 def _color(key: str) -> int:

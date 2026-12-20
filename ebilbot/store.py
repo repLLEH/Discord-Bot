@@ -1,4 +1,4 @@
-"""JSON persistence for per-guild channel allowlists, Twitch alerts, and the audit log."""
+"""JSON persistence for guild settings, subscriptions and starboard history."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from typing import Any
 from ebilbot.domain.audit import KNOWN_EVENT_KEYS
 from ebilbot.domain.player import DEFAULT_VOLUME, clamp_volume
 from ebilbot.domain.radio import ROTATION, STATION_INDEX, Station
+from ebilbot.domain.starboard import MAX_THRESHOLD, StarboardSettings, valid_emoji
 from ebilbot.domain.twitch import default_twitch_message
 
 logger = logging.getLogger(__name__)
@@ -248,6 +249,55 @@ class StateStore:
         self.save()
         return True
 
+    def starboard_settings(self, guild_id: int) -> StarboardSettings:
+        raw = self._read(guild_id).get("starboard")
+        if not isinstance(raw, dict):
+            return StarboardSettings()
+        channel = raw.get("channel_id")
+        emoji = raw.get("emoji")
+        threshold = raw.get("threshold")
+        if (
+            (channel is not None and (type(channel) is not int or channel <= 0))
+            or not isinstance(emoji, str)
+            or not valid_emoji(emoji)
+            or type(threshold) is not int
+            or not 1 <= threshold <= MAX_THRESHOLD
+        ):
+            return StarboardSettings()
+        return StarboardSettings(channel, emoji, threshold)
+
+    def set_starboard_settings(self, guild_id: int, settings: StarboardSettings) -> None:
+        self._edit(guild_id)["starboard"] = {
+            "channel_id": settings.channel_id,
+            "emoji": settings.emoji,
+            "threshold": settings.threshold,
+        }
+        self.save()
+
+    def starboard_posted(self, guild_id: int, message_id: int) -> bool:
+        posts = self._read(guild_id).get("starboard_posts")
+        return isinstance(posts, dict) and str(message_id) in posts
+
+    def claim_starboard_post(self, guild_id: int, message_id: int) -> bool:
+        """Reserve before awaiting Discord so concurrent events and restarts cannot repost."""
+        guild = self._edit(guild_id)
+        posts = guild.setdefault("starboard_posts", {})
+        key = str(message_id)
+        if not isinstance(posts, dict) or key in posts:
+            return False
+        posts[key] = True
+        try:
+            self.save()
+        except OSError:
+            del posts[key]
+            raise
+        return True
+
+    def release_starboard_post(self, guild_id: int, message_id: int) -> None:
+        posts = self._read(guild_id).get("starboard_posts")
+        if isinstance(posts, dict) and posts.pop(str(message_id), None):
+            self.save()
+
     def system_channel(self, guild_id: int) -> int | None:
         return _positive_id(self._read(guild_id).get("system_channel_id"))
 
@@ -330,6 +380,9 @@ class StateStore:
         audit = self.audit_settings(guild_id).channel_id
         if audit is not None:
             found.add(audit)
+        starboard = self.starboard_settings(guild_id).channel_id
+        if starboard is not None:
+            found.add(starboard)
         for subscription in self.twitch_subscriptions(guild_id):
             found.add(subscription.discord_channel_id)
         return found
@@ -383,6 +436,8 @@ class StateStore:
             not guild.get("allowed_channels")
             and not guild.get("twitch")
             and not guild.get("audit")
+            and not guild.get("starboard")
+            and not guild.get("starboard_posts")
             and not guild.get("system_channel_id")
             and not guild.get("radio_channel_id")
             and not guild.get("radio_rotation")

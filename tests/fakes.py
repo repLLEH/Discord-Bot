@@ -15,6 +15,10 @@ class FakeHttp:
     def add(self, method: str, url: str, status: int, data: Any) -> None:
         self.routes[(method.upper(), url)] = HttpResult(status, data)
 
+    async def redirect_location(self, url: str) -> str | None:
+        response = await self.request_json("HEAD", url)
+        return response.data if response.status in {301, 302, 303, 307, 308} else None
+
     async def request_json(
         self,
         method: str,

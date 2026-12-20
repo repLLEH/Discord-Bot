@@ -14,6 +14,7 @@ from ebilbot.access import command_allowed
 from ebilbot.command_guard import log_failure, safe_reply
 from ebilbot.domain.failures import command_failure_text
 from ebilbot.domain.cleanup import should_cleanup_bot_message
+from ebilbot.domain.social_links import SOCIAL_REPLY_PREFIX
 from ebilbot.config import Settings
 from ebilbot.features import discover_features
 from ebilbot.http_client import AiohttpHttpClient
@@ -45,10 +46,14 @@ class EbilBot(commands.Bot):
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
 
     async def setup_hook(self) -> None:
-        session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20))
+        session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20), cookie_jar=aiohttp.DummyCookieJar())
         self.services = build_services(self.settings, AiohttpHttpClient(session))
         _warn_if_voice_crypto_is_incompatible()
         await self.load_features()
+        try:
+            await self.tree.sync()
+        except discord.HTTPException as exc:
+            logger.warning("Could not sync slash commands; check applications.commands scope: %s", exc.status)
 
     async def load_features(self) -> None:
         if self.services is None:
@@ -58,6 +63,10 @@ class EbilBot(commands.Bot):
 
     async def close(self) -> None:
         try:
+            for task in self._cleanup_tasks:
+                task.cancel()
+            if self._cleanup_tasks:
+                await asyncio.gather(*self._cleanup_tasks, return_exceptions=True)
             if self.services is not None:
                 await self.services.http.close()
         finally:
@@ -80,7 +89,7 @@ class EbilBot(commands.Bot):
             return
         await self._maybe_wave(message)
         if looks_like_command:
-            await self.process_commands(message)
+            await self.invoke(context)
 
     async def on_command_error(self, context: commands.Context[Any], error: commands.CommandError) -> None:
         try:
@@ -136,6 +145,8 @@ class EbilBot(commands.Bot):
 
     def _schedule_cleanup(self, message: discord.Message) -> None:
         if self.services is None or message.guild is None:
+            return
+        if message.content.startswith(SOCIAL_REPLY_PREFIX):
             return
         settings = self.services.store.cleanup_settings(message.guild.id)
         protected = self.services.store.protected_message_channels(message.guild.id)

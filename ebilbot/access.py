@@ -1,10 +1,22 @@
-"""Who may run a prefix command in a channel."""
+"""Channel access and permissions that protect moderators from bot actions."""
 
 from __future__ import annotations
+
+import discord
 
 from ebilbot.store import StateStore
 
 CHANNEL_COMMAND = "канал"
+
+
+def has_staff_permissions(perms: discord.Permissions) -> bool:
+    return (
+        perms.administrator or perms.manage_guild or perms.manage_roles
+        or perms.moderate_members or perms.kick_members or perms.ban_members
+        or perms.manage_messages or perms.manage_channels or perms.manage_threads
+        or perms.manage_webhooks or perms.manage_nicknames or perms.view_audit_log
+        or perms.mute_members or perms.deafen_members or perms.move_members
+    )
 
 
 def command_allowed(
