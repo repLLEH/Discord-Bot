@@ -9,7 +9,7 @@ import pytest
 
 from ebilbot.domain.media import MediaRequest
 from ebilbot.domain.queue import MAX_QUEUE_TRACKS, QueuedTrack, TrackQueue
-from ebilbot.integrations.media import CollectedTracks, ResolvedTrack
+from ebilbot.integrations.media import CollectedTracks, ResolvedTrack, tracks_from_playlist_info
 from tests.fakes import FakeCtx, FakeGuild, FakeVoice
 
 
@@ -34,6 +34,23 @@ def test_queue_enqueue_skip_remove_and_cap() -> None:
     added, dropped = overflow.enqueue(many)
     assert added == MAX_QUEUE_TRACKS
     assert dropped == 3
+
+
+async def test_large_playlist_queue_pages(harness: Any) -> None:
+    entries = [{"title": str(i), "webpage_url": f"https://soundcloud.com/music/track-{i}"} for i in range(1001)]
+    tracks, dropped = tracks_from_playlist_info({"entries": entries})
+    assert len(tracks) == MAX_QUEUE_TRACKS == 1000
+    assert dropped == 1
+    cog = harness.bot.get_cog("VoiceFeature")
+    ctx = FakeCtx(FakeGuild(7))
+    queue = cog._session(ctx).queue
+    assert queue.enqueue(tracks) == (1000, 0)
+    assert queue.pop_next() == tracks[0]
+    assert queue.enqueue(tracks[:1]) == (0, 1)
+    await cog.show_queue(ctx, 67)
+    assert "999. 999" in ctx.messages[-1]["content"]
+    await cog.show_queue(ctx, 68)
+    assert "от 1 до 67" in ctx.messages[-1]["content"]
 
 
 class FakeMedia:
@@ -79,6 +96,8 @@ async def test_play_starts_then_queues_the_next_track(harness: Any, monkeypatch:
 
     monkeypatch.setattr(cog, "_play_page", started)
     guild = FakeGuild(7)
+    guild.voice_client = voice
+    monkeypatch.setattr(harness.bot, "get_guild", lambda guild_id: guild)
     ctx = FakeCtx(guild)
     ctx.voice_client = voice
     await play.callback(cog, ctx, query="плейлист")
@@ -87,13 +106,33 @@ async def test_play_starts_then_queues_the_next_track(harness: Any, monkeypatch:
     assert session.queue.current.title == "Первый"
     assert [item.title for item in session.queue.upcoming] == ["Второй"]
     assert ctx.messages[-1]["embed"].title == "🎵 Сейчас играет"
+    first = ctx.messages[-1]["view"]
+    assert ctx.progress_deleted and first.timeout is None
+    assert all(button.emoji for button in first.children)
+    await first.on_timeout()
+    assert ctx.sent_message and not ctx.sent_message.deleted
 
     ctx2 = FakeCtx(guild)
     ctx2.voice_client = voice
     harness.bot.services.media = FakeMedia([QueuedTrack("Третий", "https://www.youtube.com/watch?v=threethree")])
     await play.callback(cog, ctx2, query="ещё")
-    assert "очередь" in ctx2.messages[-1]["content"].casefold()
+    assert "добавил в очередь" in ctx2.messages[-1]["embed"].description.casefold()
+    assert ctx2.progress_deleted and ctx.sent_message.deleted and first.is_finished()
+    view = ctx2.messages[-1]["view"]
+    assert view is session.panel and view.timeout is None
     assert [item.title for item in session.queue.upcoming] == ["Второй", "Третий"]
+    harness.bot.services.media = FakeMedia(tracks + list(session.queue.upcoming))
+    monkeypatch.setattr(cog, "_play_resolved", started)
+    await cog._on_music_end(guild.id, session.generation)
+    assert ctx2.sent_message and not ctx2.sent_message.deleted
+    assert ctx2.sent_message.edits[-1]["view"] is view
+    assert "Второй" in ctx2.sent_message.edits[-1]["embed"].description
+    await cog.stop(ctx2)
+    assert view.timeout is not None
+    await view.on_timeout()
+    assert ctx2.sent_message is not None
+    assert session.panel is None
+    await cog.cog_unload()
 
 
 async def test_queue_commands_remove_clear_and_show(harness: Any) -> None:

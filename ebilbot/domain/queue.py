@@ -6,8 +6,8 @@ import random
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-MAX_QUEUE_TRACKS = 200
-MAX_PLAYLIST_TRACKS = 50
+MAX_QUEUE_TRACKS = 1000
+MAX_PLAYLIST_TRACKS = MAX_QUEUE_TRACKS
 IDLE_DISCONNECT_SECONDS = 120.0
 QUEUE_PAGE_SIZE = 15
 

@@ -74,7 +74,7 @@ async def test_volume_command_sets_and_shows_level(harness: Any) -> None:
     assert "числом" in ctx.messages[2]["content"]
 
 
-async def test_player_command_opens_separate_panel(harness: Any) -> None:
+async def test_player_and_now_playing_share_controls(harness: Any) -> None:
     cog = harness.bot.get_cog("PlayerPanelFeature")
     player = harness.bot.get_command("плеер")
     voice_cog = harness.bot.get_cog("VoiceFeature")
@@ -90,7 +90,7 @@ async def test_player_command_opens_separate_panel(harness: Any) -> None:
     session.queue.enqueue([QueuedTrack("Дальше", "https://youtu.be/next")])
     await player.callback(cog, ctx)
     embed = ctx.messages[0]["embed"]
-    assert embed.title == "Плеер"
+    assert embed.title == "🎵 Сейчас играет"
     assert "Песня" in embed.description
     assert "100%" in embed.description
     view = ctx.messages[0]["view"]
@@ -101,3 +101,18 @@ async def test_player_command_opens_separate_panel(harness: Any) -> None:
     snapshot = snapshot_for(harness.bot.services.store, voice_cog, guild)
     assert snapshot.title == "Песня"
     assert snapshot.queued == 1
+    assert all(item.emoji for item in view.children)
+    assert view.timeout is None
+    first = ctx.sent_message
+    voice.pause()
+    await voice_cog.now_playing(ctx)
+    assert first and first.deleted
+    assert "Пауза" in ctx.messages[-1]["embed"].description
+    panel = ctx.messages[-1]["view"]
+    assert panel.timeout is None
+    voice.stop()
+    session.queue.current = None
+    await voice_cog.refresh_player_panel(guild.id)
+    assert panel.timeout is None
+    await voice_cog.leave(ctx)
+    assert session.panel is None and panel.is_finished()

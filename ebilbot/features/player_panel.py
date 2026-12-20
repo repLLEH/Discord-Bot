@@ -91,18 +91,28 @@ class PlayerPanelFeature(Feature):
 
 
 async def show_player_panel(
-    ctx: commands.Context[Any], voice_cog: VoiceFeature, status: discord.Message | None = None
+    ctx: commands.Context[Any],
+    voice_cog: VoiceFeature,
+    status: discord.Message | None = None,
+    *,
+    notice: str | None = None,
 ) -> None:
     assert ctx.guild is not None
-    view = PlayerPanel(voice_cog, ctx.guild)
-    embed = _embed(render_player_panel(view.snapshot()))
-    if status is None:
-        sent = await ctx.reply(embed=embed, view=view)
-    else:
-        await status.edit(content=None, embed=embed, view=view)
-        sent = status
-    view.remember_message(sent)
-    voice_cog.session_for(ctx.guild.id).panel_message = _PanelMessage(sent, view, ctx.guild)
+    session = voice_cog.session_for(ctx.guild.id)
+    async with session.panel_lock:
+        view = PlayerPanel(voice_cog, ctx.guild)
+        embed = _embed(render_player_panel(view.snapshot(), notice=notice))
+        # A progress message may already have an auto-delete timer. Send the controls
+        # on a fresh message so the bot sees them on MESSAGE_CREATE, not just EDIT.
+        view.message = await ctx.reply(embed=embed, view=view, mention_author=False)
+        previous, session.panel = session.panel, view
+        if previous is not None:
+            await previous.retire()
+    if status is not None:
+        try:
+            await status.delete()
+        except discord.HTTPException:
+            logger.debug("Could not remove playback progress guild=%s", ctx.guild.id)
 
 
 class PlayerPanel(discord.ui.View):
@@ -112,17 +122,16 @@ class PlayerPanel(discord.ui.View):
         self.services = voice_cog.services
         self.guild = guild
         self.guild_id = guild.id
-        self.panel_message: Any = None
+        self.message: discord.Message | None = None
         self.rebuild()
-
-    def remember_message(self, message: object) -> None:
-        self.panel_message = message
 
     def rebuild(self) -> None:
         self.clear_items()
         snapshot = self.snapshot()
+        active = snapshot.radio or snapshot.title or snapshot.queued or snapshot.playing or snapshot.paused
+        self.timeout = None if active else _PANEL_SECONDS
         for spec in player_buttons(snapshot):
-            self.add_item(PlayerButton(spec.custom_id, spec.label, spec.style, spec.row))
+            self.add_item(PlayerButton(spec.custom_id, spec.label, spec.style, spec.row, spec.emoji))
         if snapshot.radio:
             self.add_item(StationSelect(snapshot.title))
 
@@ -130,18 +139,20 @@ class PlayerPanel(discord.ui.View):
         return snapshot_for(self.services.store, self.voice_cog, self.guild)
 
     async def on_timeout(self) -> None:
-        message = self.panel_message
-        delete = getattr(message, "delete", None)
-        if callable(delete):
-            try:
-                await delete()
-            except discord.HTTPException:
-                logger.info("Could not delete expired player panel guild=%s", self.guild_id)
-            except Exception as exc:
-                logger.error("Player panel timeout failed: %s", type(exc).__name__)
+        if self.timeout is not None:
+            await self.retire()
+
+    async def retire(self) -> None:
+        self.stop()
         session = self.voice_cog.session_for(self.guild_id)
-        if getattr(session.panel_message, "view", None) is self:
-            session.panel_message = None
+        if session.panel is self:
+            session.panel = None
+        if self.message is not None:
+            try:
+                await self.message.delete()
+            except discord.HTTPException:
+                logger.info("Could not delete old player panel guild=%s", self.guild_id)
+            self.message = None
 
     @guard_interaction
     async def handle(
@@ -153,7 +164,7 @@ class PlayerPanel(discord.ui.View):
             return
         voice_cog = self.voice_cog
         session = voice_cog.session_for(self.guild_id)
-        if getattr(session.panel_message, "view", None) is not self:
+        if session.panel is not self:
             await interaction.response.send_message("Эта панель устарела. Откройте `!плеер`.", ephemeral=True)
             return
         guild = interaction.guild
@@ -200,28 +211,25 @@ class PlayerPanel(discord.ui.View):
             notice = voice_cog.stop_current(self.guild_id, voice)
         elif custom_id == CONTROL_SHUFFLE:
             notice = voice_cog.shuffle_current(self.guild_id)
-        elif custom_id == CONTROL_QUIETER:
-            current = self.services.store.player_volume(self.guild_id)
-            saved = voice_cog.apply_volume(self.guild_id, step_volume(current, -VOLUME_STEP))
-            notice = volume_reply(saved)
-        elif custom_id == CONTROL_LOUDER:
-            current = self.services.store.player_volume(self.guild_id)
-            saved = voice_cog.apply_volume(self.guild_id, step_volume(current, VOLUME_STEP))
+        elif custom_id in {CONTROL_QUIETER, CONTROL_LOUDER}:
+            volume = self.services.store.player_volume(self.guild_id)
+            delta = VOLUME_STEP if custom_id == CONTROL_LOUDER else -VOLUME_STEP
+            saved = voice_cog.apply_volume(self.guild_id, step_volume(volume, delta))
             notice = volume_reply(saved)
         else:
             notice = "Неизвестная кнопка плеера."
         await self._redraw(interaction, notice)
 
-    async def refresh_from_voice(self, message: Any) -> None:
-        self.remember_message(getattr(message, "_message", message))
+    async def refresh_from_voice(self) -> None:
+        if self.message is None:
+            return
         self.rebuild()
         text = render_player_panel(self.snapshot())
-        edit = getattr(message, "edit", None)
-        if callable(edit):
-            await edit(embed=_embed(text), view=self)
+        await self.message.edit(embed=_embed(text), view=self)
 
     async def _redraw(self, interaction: discord.Interaction[Any], notice: str | None) -> None:
-        self.remember_message(interaction.message or self.panel_message)
+        if self.is_finished():
+            return
         self.rebuild()
         text = render_player_panel(self.snapshot(), notice=notice)
         try:
@@ -257,9 +265,10 @@ class StationSelect(discord.ui.Select[PlayerPanel]):
 
 
 class PlayerButton(discord.ui.Button["PlayerPanel"]):
-    def __init__(self, custom_id: str, label: str, style: str, row: int) -> None:
+    def __init__(self, custom_id: str, label: str, style: str, row: int, emoji: str) -> None:
         super().__init__(
             label=label,
+            emoji=emoji,
             custom_id=custom_id,
             style=_STYLES.get(style, discord.ButtonStyle.secondary),
             row=row,
@@ -270,26 +279,6 @@ class PlayerButton(discord.ui.Button["PlayerPanel"]):
         custom_id = self.custom_id
         if isinstance(view, PlayerPanel) and custom_id is not None:
             await view.handle(interaction, custom_id)
-
-
-class _PanelMessage:
-    """Adapter so VoiceFeature can refresh a panel without importing the view."""
-
-    def __init__(self, message: Any, view: PlayerPanel, guild: Any) -> None:
-        self._message = message
-        self.view = view
-        self.guild = guild
-
-    async def edit(self, **kwargs: Any) -> Any:
-        edit = getattr(self._message, "edit", None)
-        if callable(edit):
-            return await edit(**kwargs)
-        return None
-
-    async def delete(self) -> None:
-        delete = getattr(self._message, "delete", None)
-        if callable(delete):
-            await delete()
 
 
 def snapshot_for(store: Any, voice_cog: VoiceFeature, guild: Any) -> PlayerSnapshot:

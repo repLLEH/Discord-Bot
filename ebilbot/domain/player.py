@@ -46,6 +46,7 @@ class PlayerButton:
     label: str
     style: str
     row: int
+    emoji: str
 
 
 @dataclass(frozen=True)
@@ -102,30 +103,30 @@ def player_buttons(snapshot: PlayerSnapshot) -> tuple[PlayerButton, ...]:
     """Buttons for the current playback state."""
 
     pause = (
-        PlayerButton(CONTROL_RESUME, "Продолжить", "success", 0)
+        PlayerButton(CONTROL_RESUME, "Продолжить", "success", 0, "▶️")
         if snapshot.paused
-        else PlayerButton(CONTROL_PAUSE, "Пауза", "primary", 0)
+        else PlayerButton(CONTROL_PAUSE, "Пауза", "primary", 0, "⏸️")
     )
-    stop = PlayerButton(CONTROL_STOP, "Стоп", "danger", 0)
+    stop = PlayerButton(CONTROL_STOP, "Стоп", "danger", 0, "⏹️")
     volume = (
-        PlayerButton(CONTROL_QUIETER, "Тише", "secondary", 1),
-        PlayerButton(CONTROL_LOUDER, "Громче", "secondary", 1),
+        PlayerButton(CONTROL_QUIETER, "Тише", "secondary", 1, "🔉"),
+        PlayerButton(CONTROL_LOUDER, "Громче", "secondary", 1, "🔊"),
     )
     if snapshot.radio:
         return (
-            PlayerButton(CONTROL_PREVIOUS_STATION, "Предыдущая", "secondary", 0),
+            PlayerButton(CONTROL_PREVIOUS_STATION, "Предыдущая", "secondary", 0, "⏮️"),
             pause,
-            PlayerButton(CONTROL_NEXT_STATION, "Следующая", "secondary", 0),
+            PlayerButton(CONTROL_NEXT_STATION, "Следующая", "secondary", 0, "⏭️"),
             stop,
             *(() if snapshot.opus else volume),
         )
     return (
         pause,
-        PlayerButton(CONTROL_SKIP, "Дальше", "secondary", 0),
+        PlayerButton(CONTROL_SKIP, "Дальше", "secondary", 0, "⏭️"),
         stop,
-        PlayerButton(CONTROL_QUEUE, "Очередь", "secondary", 0),
+        PlayerButton(CONTROL_QUEUE, "Очередь", "secondary", 0, "📋"),
         *volume,
-        PlayerButton(CONTROL_SHUFFLE, "Перемешать", "secondary", 1),
+        PlayerButton(CONTROL_SHUFFLE, "Перемешать", "secondary", 1, "🔀"),
     )
 
 
@@ -136,10 +137,8 @@ def render_player_panel(snapshot: PlayerSnapshot, *, notice: str | None = None) 
         status = f"Пауза: **{snapshot.title}**"
     elif snapshot.radio and snapshot.title:
         status = f"В эфире: **{snapshot.title}**"
-    elif snapshot.playing and snapshot.title:
-        status = f"Сейчас: **{snapshot.title}**"
     elif snapshot.title:
-        status = f"Последний трек: **{snapshot.title}**"
+        status = f"**{snapshot.title}**"
     else:
         status = "Сейчас ничего не играет."
     lines = [
@@ -150,7 +149,8 @@ def render_player_panel(snapshot: PlayerSnapshot, *, notice: str | None = None) 
     ]
     if notice:
         lines.append(notice)
-    return PlayerPanelText("📻 Радио" if snapshot.radio else "Плеер", "\n".join(lines))
+    title = "📻 Радио" if snapshot.radio else "🎵 Сейчас играет" if snapshot.title else "Плеер"
+    return PlayerPanelText(title, "\n".join(lines)[:4096])
 
 
 def volume_reply(percent: int) -> str:

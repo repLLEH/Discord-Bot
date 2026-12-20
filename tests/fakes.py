@@ -121,6 +121,7 @@ class FakeCtx:
         self.voice_client = None
         self.messages: list[dict[str, Any]] = []
         self.sent_message: FakeSentMessage | None = None
+        self.progress_deleted = False
 
     async def reply(self, content: Any = None, **kwargs: Any) -> FakeSentMessage:
         self.messages.append({"content": content, **kwargs})
@@ -134,3 +135,6 @@ class FakeCtx:
 
     async def edit(self, **kwargs: Any) -> None:
         self.messages.append({"edit": True, **kwargs})
+
+    async def delete(self) -> None:
+        self.progress_deleted = True

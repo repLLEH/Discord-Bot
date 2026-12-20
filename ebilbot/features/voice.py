@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
-from typing import Any, TypeGuard
+from typing import TYPE_CHECKING, Any, TypeGuard
 
 import discord
 from discord.ext import commands
@@ -33,6 +33,9 @@ from ebilbot.integrations.media import CollectedTracks, PipedTrack, ResolvedTrac
 from ebilbot.registry import Feature, registry
 from ebilbot.services import Services
 
+if TYPE_CHECKING:
+    from ebilbot.features.player_panel import PlayerPanel
+
 logger = logging.getLogger(__name__)
 
 
@@ -46,7 +49,8 @@ class GuildPlayback:
     idle_task: asyncio.Task[None] | None = None
     radio: Station | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    panel_message: Any = None
+    panel_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    panel: PlayerPanel | None = None
 
 
 @registry.feature
@@ -61,6 +65,8 @@ class VoiceFeature(Feature):
     async def cog_unload(self) -> None:
         for session in self._sessions.values():
             self._cancel_idle(session)
+            if session.panel is not None:
+                session.panel.stop()
         self._sessions.clear()
 
     async def cog_check(self, ctx: commands.Context[Any]) -> bool:
@@ -110,7 +116,8 @@ class VoiceFeature(Feature):
         session.generation += 1
         session.queue.clear_all()
         session.radio = None
-        session.panel_message = None
+        if session.panel is not None:
+            await session.panel.retire()
         await voice.disconnect(force=False)
         await ctx.reply("✅ Отключился от голосового канала")
 
@@ -162,69 +169,37 @@ class VoiceFeature(Feature):
                 await status.edit(content="❌ Очередь заполнена, больше треков не добавляю.")
                 return
             if busy:
-                await status.edit(content=_queued_reply(collected, added, dropped, session.queue))
+                notice = _queued_reply(collected, added, dropped, session.queue)
+                await self._show_panel(ctx, status, notice=notice)
                 return
             started = await self._start_next_locked(ctx, voice, session)
         if started is None:
             await status.edit(content="❌ Не удалось начать ни один трек из этого запроса.")
             self._arm_idle(ctx, session)
+            await self.refresh_player_panel(ctx.guild.id if ctx.guild else 0)
             return
         if isinstance(started, str):
             await status.edit(content=f"❌ {started}")
             self._arm_idle(ctx, session)
+            await self.refresh_player_panel(ctx.guild.id if ctx.guild else 0)
             return
-        embed = _now_playing_embed(
-            started.title,
-            queued=len(session.queue.upcoming),
-            volume=self.services.store.player_volume(0 if ctx.guild is None else ctx.guild.id),
-        )
         extra = _collect_note(collected, added, dropped)
-        await status.edit(content=extra, embed=embed)
-        await self.refresh_player_panel(0 if ctx.guild is None else ctx.guild.id)
+        await self._show_panel(ctx, status, notice=extra)
 
     @commands.command(name="очередь", aliases=["queue"], brief="показать текущий трек и очередь")
     @commands.guild_only()
-    async def show_queue(self, ctx: commands.Context[Any]) -> None:
+    async def show_queue(self, ctx: commands.Context[Any], page: int = 1) -> None:
         session = self._session(ctx)
-        await ctx.reply(_render_queue(session))
+        await ctx.reply(_render_queue(session, page), allowed_mentions=discord.AllowedMentions.none())
 
     @commands.command(name="пропустить", aliases=["skip", "скип"], brief="пропустить текущий трек")
     @commands.guild_only()
     async def skip(self, ctx: commands.Context[Any]) -> None:
-        voice = ctx.voice_client
-        session = self._session(ctx)
-        if session.radio:
-            await ctx.reply("❌ Сейчас играет радио. Остановите его командой `!stop`.")
-            return
-        if session.queue.current is None and not _voice_busy(voice):
-            await ctx.reply("❌ Сейчас ничего не играет.")
-            return
-        skipped = session.queue.current.title if session.queue.current is not None else "трек"
-        session.generation += 1
-        if _is_voice_client(voice) and _voice_busy(voice):
-            voice.stop()
-        if not _is_voice_client(voice):
-            session.queue.clear_all()
-            await ctx.reply("❌ Я не подключен к голосовому каналу")
-            return
-        async with session.lock:
-            started = await self._start_next_locked(ctx, voice, session)
-        if started is None:
-            self._arm_idle(ctx, session)
-            await ctx.reply(f"⏭️ Пропустил **{skipped}**. Очередь пуста.")
-            return
-        if isinstance(started, str):
-            self._arm_idle(ctx, session)
-            await ctx.reply(f"❌ {started}")
-            return
-        await ctx.reply(
-            embed=_now_playing_embed(
-                started.title,
-                queued=len(session.queue.upcoming),
-                volume=self.services.store.player_volume(0 if ctx.guild is None else ctx.guild.id),
-            )
-        )
-        await self.refresh_player_panel(0 if ctx.guild is None else ctx.guild.id)
+        assert ctx.guild is not None
+        notice = await self.skip_current(ctx.guild.id, ctx.voice_client)
+        if self._session(ctx).queue.current is None or notice.startswith("❌"):
+            await ctx.reply(notice, allowed_mentions=discord.AllowedMentions.none())
+        await self.refresh_player_panel(ctx.guild.id)
 
     @commands.command(name="убрать", aliases=["remove"], brief="убрать трек из очереди по номеру")
     @commands.guild_only()
@@ -235,6 +210,7 @@ class VoiceFeature(Feature):
             await ctx.reply("❌ В очереди нет трека с таким номером. Номера показывает `!очередь`.")
             return
         await ctx.reply(f"🗑️ Убрал из очереди: **{removed.title}**")
+        await self.refresh_player_panel(ctx.guild.id if ctx.guild else 0)
 
     @commands.command(name="очистить", aliases=["clear"], brief="очистить очередь, текущий трек не трогать")
     @commands.guild_only()
@@ -245,6 +221,7 @@ class VoiceFeature(Feature):
             await ctx.reply("Очередь уже пуста.")
             return
         await ctx.reply(f"🧹 Очередь очищена, убрано треков: {removed}.")
+        await self.refresh_player_panel(ctx.guild.id if ctx.guild else 0)
 
     @commands.command(name="перемешать", aliases=["shuffle"], brief="перемешать очередь")
     @commands.guild_only()
@@ -260,22 +237,10 @@ class VoiceFeature(Feature):
     @commands.guild_only()
     async def now_playing(self, ctx: commands.Context[Any]) -> None:
         session = self._session(ctx)
-        if session.radio:
-            await ctx.reply(f"📻 Радио: **{session.radio.name}**.")
-            return
-        current = session.queue.current
-        if current is None:
+        if not session.radio and session.queue.is_idle():
             await ctx.reply("❌ Сейчас ничего не играет.")
             return
-        paused = bool(getattr(ctx.voice_client, "is_paused", lambda: False)())
-        title = f"⏸️ Пауза: {current.title}" if paused else current.title
-        await ctx.reply(
-            embed=_now_playing_embed(
-                title,
-                queued=len(session.queue.upcoming),
-                volume=self.services.store.player_volume(0 if ctx.guild is None else ctx.guild.id),
-            )
-        )
+        await self._show_panel(ctx)
 
     @commands.command(name="пауза", aliases=["pause"], brief="поставить текущий трек на паузу")
     @commands.guild_only()
@@ -346,9 +311,14 @@ class VoiceFeature(Feature):
             await status.edit(content=error)
             await self.refresh_player_panel(ctx.guild.id)
             return
+        await self._show_panel(ctx, status)
+
+    async def _show_panel(
+        self, ctx: commands.Context[Any], status: discord.Message | None = None, *, notice: str | None = None
+    ) -> None:
         from ebilbot.features.player_panel import show_player_panel
 
-        await show_player_panel(ctx, self, status)
+        await show_player_panel(ctx, self, status, notice=notice)
 
     @commands.command(name="radio_debug", aliases=["радио_дебуг"], brief="перебрать настройки FFmpeg")
     @commands.guild_only()
@@ -643,31 +613,19 @@ class VoiceFeature(Feature):
         voice = None if guild is None else guild.voice_client
         if not _is_voice_client(voice):
             session.queue.clear_all()
+            await self.refresh_player_panel(guild_id)
             return
         async with session.lock:
             if session.generation != generation:
                 return
             started = await self._advance_without_ctx(guild_id, voice, session)
-        channel = self._announce_channel(session)
-        if started is None:
-            session.queue.current = None
+        if not isinstance(started, QueuedTrack):
             self._arm_idle_guild(guild_id, session, voice)
-            await self.refresh_player_panel(guild_id)
-            return
+        await self.refresh_player_panel(guild_id)
         if isinstance(started, str):
-            self._arm_idle_guild(guild_id, session, voice)
+            channel = self._announce_channel(session)
             if channel is not None:
                 await channel.send(f"❌ {started}")
-            return
-        if channel is not None:
-            await channel.send(
-                embed=_now_playing_embed(
-                    started.title,
-                    queued=len(session.queue.upcoming),
-                    volume=self.services.store.player_volume(guild_id),
-                )
-            )
-        await self.refresh_player_panel(guild_id)
 
     async def _advance_without_ctx(
         self,
@@ -814,18 +772,17 @@ class VoiceFeature(Feature):
 
     async def refresh_player_panel(self, guild_id: int) -> None:
         session = self._sessions.get(guild_id)
-        message = None if session is None else session.panel_message
-        edit = getattr(message, "edit", None)
-        view = getattr(message, "view", None)
-        if not callable(edit) or view is None:
+        if session is None:
             return
-        refresh = getattr(view, "refresh_from_voice", None)
-        if not callable(refresh):
-            return
-        try:
-            await refresh(message)
-        except Exception as exc:
-            log_failure("Player panel refresh", exc)
+        async with session.panel_lock:
+            if session.panel is not None:
+                try:
+                    await session.panel.refresh_from_voice()
+                except discord.NotFound:
+                    session.panel.stop()
+                    session.panel = None
+                except Exception as exc:
+                    log_failure("Player panel refresh", exc)
 
     def _arm_idle(self, ctx: commands.Context[Any], session: GuildPlayback) -> None:
         guild_id = 0 if ctx.guild is None else ctx.guild.id
@@ -890,16 +847,6 @@ def _voice_busy(voice: Any) -> bool:
     return bool(getattr(voice, "is_playing", lambda: False)() or getattr(voice, "is_paused", lambda: False)())
 
 
-def _now_playing_embed(title: str, *, queued: int, volume: int) -> discord.Embed:
-    embed = discord.Embed(title="🎵 Сейчас играет", description=title, color=0x00FF00)
-    commands_text = "`!плеер` — панель\n`!пропустить` — следующий\n`!очередь` — список"
-    embed.add_field(name="Команды", value=commands_text, inline=True)
-    embed.add_field(name="Громкость", value=f"{volume}%", inline=True)
-    if queued:
-        embed.add_field(name="В очереди", value=str(queued), inline=True)
-    return embed
-
-
 def _with_volume(source: discord.AudioSource, percent: int) -> discord.AudioSource:
     """PCM sources can change loudness. Opus radio stays at the stream level."""
 
@@ -926,7 +873,7 @@ def _collect_note(collected: CollectedTracks, added: int, dropped: int) -> str:
     return " ".join(parts)
 
 
-def _render_queue(session: GuildPlayback) -> str:
+def _render_queue(session: GuildPlayback, page: int = 1) -> str:
     if session.radio:
         return "📻 Сейчас играет радио. Музыкальная очередь пуста."
     current = session.queue.current
@@ -935,17 +882,19 @@ def _render_queue(session: GuildPlayback) -> str:
         return "Очередь пуста."
     lines: list[str] = []
     if current is not None:
-        lines.append(f"Сейчас: **{current.title}**")
+        lines.append(f"Сейчас: **{current.title[:100]}**")
     if not upcoming:
         lines.append("Дальше ничего нет.")
         return "\n".join(lines)
-    lines.append("Далее:")
-    shown = upcoming[:QUEUE_PAGE_SIZE]
-    for index, track in enumerate(shown, start=1):
-        lines.append(f"{index}. {track.title}")
-    hidden = len(upcoming) - len(shown)
-    if hidden:
-        lines.append(f"И ещё {hidden}.")
+    pages = (len(upcoming) + QUEUE_PAGE_SIZE - 1) // QUEUE_PAGE_SIZE
+    if not 1 <= page <= pages:
+        return f"Укажите страницу от 1 до {pages}."
+    lines.append(f"Далее: {len(upcoming)}. Страница {page} из {pages}.")
+    start = (page - 1) * QUEUE_PAGE_SIZE
+    for index, track in enumerate(upcoming[start:start + QUEUE_PAGE_SIZE], start=start + 1):
+        lines.append(f"{index}. {track.title[:100]}")
+    if page < pages:
+        lines.append(f"Дальше: `!очередь {page + 1}`")
     return "\n".join(lines)
 
 
