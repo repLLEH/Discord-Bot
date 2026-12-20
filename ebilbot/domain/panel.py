@@ -10,6 +10,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
 from ebilbot.domain.audit import EVENT_TYPES, KNOWN_EVENT_KEYS, clip, event_title, resolve_event_key
+from ebilbot.domain.cleanup import cleanup_status
 from ebilbot.domain.radio import ROTATION, SELECTABLE, STATION_INDEX, Station
 from ebilbot.domain.twitch import default_twitch_message, extract_channel_name
 from ebilbot.store import StateStore
@@ -315,7 +316,7 @@ def apply_control(
     if custom_id == CONTROL_CLEANUP_ON:
         store.set_cleanup(guild_id, enabled=True)
         seconds = store.cleanup_settings(guild_id).seconds
-        return PanelEffect(True, f"Очистка включена: ответы удаляются через {seconds} с.")
+        return PanelEffect(True, cleanup_status(True, seconds))
     if custom_id == CONTROL_CLEANUP_OFF:
         store.set_cleanup(guild_id, enabled=False)
         return PanelEffect(True, "Очистка выключена.")
@@ -528,15 +529,11 @@ def _ignored_line(user_ids: tuple[int, ...]) -> str:
 def _bot_lines(snapshot: PanelSnapshot) -> list[str]:
     system = "не задан" if snapshot.system_channel_id is None else f"<#{snapshot.system_channel_id}>"
     radio = "везде, где бот отвечает" if snapshot.radio_channel_id is None else f"<#{snapshot.radio_channel_id}>"
-    if snapshot.cleanup_enabled:
-        cleanup = f"включена, ответы удаляются через {snapshot.cleanup_seconds} с."
-    else:
-        cleanup = "выключена."
     return [
         f"Системные сообщения: {system}.",
         f"Команды радио: {radio}.",
-        f"Очистка сообщений бота: {cleanup}",
-        "Журнал, панель и уведомления Twitch не удаляются.",
+        cleanup_status(snapshot.cleanup_enabled, snapshot.cleanup_seconds),
+        "Журнал, зал славы, панели, видео и уведомления Twitch не удаляются.",
     ]
 
 

@@ -131,13 +131,12 @@ class VoiceFeature(Feature):
     @commands.command(name="play", aliases=["играть", "музыка"], brief="включить трек или добавить его в очередь")
     @commands.guild_only()
     async def play(self, ctx: commands.Context[Any], *, query: str) -> None:
-        assert ctx.guild is not None
         parsed = parse_media_request(query)
         if isinstance(parsed, str):
             await ctx.reply(parsed)
             return
         voice = await self._ensure_voice(ctx)
-        if voice is None:
+        if voice is None or ctx.guild is None:
             return
         status = await ctx.send("🔄 Ищу аудио...")
         collected = await self.services.media.collect(parsed)
@@ -166,12 +165,12 @@ class VoiceFeature(Feature):
         if started is None:
             await status.edit(content="❌ Не удалось начать ни один трек из этого запроса.")
             self._arm_idle(ctx, session)
-            await self.refresh_player_panel(ctx.guild.id if ctx.guild else 0)
+            await self.refresh_player_panel(ctx.guild.id)
             return
         if isinstance(started, str):
             await status.edit(content=f"❌ {started}")
             self._arm_idle(ctx, session)
-            await self.refresh_player_panel(ctx.guild.id if ctx.guild else 0)
+            await self.refresh_player_panel(ctx.guild.id)
             return
         extra = _collect_note(collected, added, dropped)
         await self._show_panel(ctx, status, notice=extra)

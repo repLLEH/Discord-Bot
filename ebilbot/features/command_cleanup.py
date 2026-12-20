@@ -8,6 +8,7 @@ from typing import Any
 import discord
 from discord.ext import commands, tasks
 
+from ebilbot.domain.cleanup import SWEEP_MINUTES
 from ebilbot.registry import Feature, registry
 from ebilbot.services import Services
 
@@ -42,7 +43,7 @@ class CommandCleanupFeature(Feature):
         if self._enabled(ctx.guild.id, ctx.channel.id):
             self.pending.add((ctx.guild.id, ctx.channel.id, ctx.message.id))
 
-    @tasks.loop(minutes=30)
+    @tasks.loop(minutes=SWEEP_MINUTES)
     async def sweep(self) -> None:
         pending, self.pending = self.pending, set()
         for guild_id, channel_id, message_id in pending:

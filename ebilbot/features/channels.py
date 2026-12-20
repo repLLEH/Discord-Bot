@@ -6,6 +6,7 @@ import discord
 from discord.ext import commands
 
 from ebilbot.domain.audit import parse_channel_id
+from ebilbot.domain.cleanup import cleanup_status
 from ebilbot.registry import registry, Feature
 from ebilbot.store import DEFAULT_CLEANUP_SECONDS
 
@@ -84,37 +85,27 @@ class ChannelFeature(Feature):
     async def channel_radio(self, ctx: commands.Context[Any], *, target: str | None = None) -> None:
         await self._set_named_channel(ctx, target, kind="radio")
 
-    @channel_group.command(name="очистка", aliases=["cleanup"], brief="удалять ответы бота в каналах (администраторы)")  # type: ignore[arg-type]
+    @channel_group.command(name="очистка", aliases=["cleanup"], brief="удалять команды и ответы")  # type: ignore[arg-type]
     @commands.guild_only()
     @commands.has_permissions(administrator=True)
     async def channel_cleanup(self, ctx: commands.Context[Any], *, target: str | None = None) -> None:
         assert ctx.guild is not None
         store = self.services.store
         word = (target or "").strip().casefold()
-        if not word:
-            current = store.cleanup_settings(ctx.guild.id)
-            if current.enabled:
-                await ctx.reply(f"Очистка включена: ответы бота удаляются через {current.seconds} с.")
-            else:
-                await ctx.reply("Очистка выключена. Ответы бота остаются в каналах.")
-            return
         if word in {"выключить", "off", "выкл"}:
             store.set_cleanup(ctx.guild.id, enabled=False)
-            await ctx.reply("Очистка выключена.")
-            return
-        if word in {"включить", "on", "вкл"}:
+        elif word in {"включить", "on", "вкл"}:
             store.set_cleanup(ctx.guild.id, enabled=True)
-            seconds = store.cleanup_settings(ctx.guild.id).seconds
-            await ctx.reply(f"Очистка включена: ответы бота удаляются через {seconds} с.")
-            return
-        if word.isdigit() and int(word) > 0:
+        elif word.isdecimal() and int(word) > 0:
             store.set_cleanup(ctx.guild.id, enabled=True, seconds=int(word))
-            await ctx.reply(f"Очистка включена: ответы бота удаляются через {int(word)} с.")
+        elif word:
+            await ctx.reply(
+                "Укажите `включить`, `выключить` или число секунд для ответов бота. "
+                f"По умолчанию {DEFAULT_CLEANUP_SECONDS}."
+            )
             return
-        await ctx.reply(
-            "Укажите `включить`, `выключить` или число секунд. "
-            f"По умолчанию {DEFAULT_CLEANUP_SECONDS}."
-        )
+        current = store.cleanup_settings(ctx.guild.id)
+        await ctx.reply(cleanup_status(current.enabled, current.seconds))
 
     async def _set_named_channel(self, ctx: commands.Context[Any], target: str | None, *, kind: str) -> None:
         assert ctx.guild is not None

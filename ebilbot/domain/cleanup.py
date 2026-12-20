@@ -1,8 +1,16 @@
-"""When the bot should delete a message it sent itself."""
+"""Cleanup policy for command invocations and bot replies."""
 
 from __future__ import annotations
 
 from collections.abc import Collection
+
+SWEEP_MINUTES = 30
+
+
+def cleanup_status(enabled: bool, seconds: int) -> str:
+    if not enabled:
+        return "Очистка выключена."
+    return f"Очистка включена: команды раз в {SWEEP_MINUTES} мин., ответы бота через {seconds} с."
 
 
 def should_cleanup_bot_message(
