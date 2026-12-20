@@ -89,12 +89,12 @@ async def test_play_starts_then_queues_the_next_track(harness: Any, monkeypatch:
     voice = FakeVoice()
     monkeypatch.setattr(cog, "_ensure_voice", await _ready_voice(voice))
 
-    async def started(voice_client: Any, track: ResolvedTrack, ctx: Any, session: Any) -> None:
-        del ctx, session
+    async def started(voice_client: Any, track: ResolvedTrack, guild_id: int, session: Any) -> None:
+        del guild_id, session
         voice_client.play(object())
         return None
 
-    monkeypatch.setattr(cog, "_play_page", started)
+    monkeypatch.setattr(cog, "_play_resolved", started)
     guild = FakeGuild(7)
     guild.voice_client = voice
     monkeypatch.setattr(harness.bot, "get_guild", lambda guild_id: guild)
@@ -122,16 +122,34 @@ async def test_play_starts_then_queues_the_next_track(harness: Any, monkeypatch:
     assert view is session.panel and view.timeout is None
     assert [item.title for item in session.queue.upcoming] == ["Второй", "Третий"]
     harness.bot.services.media = FakeMedia(tracks + list(session.queue.upcoming))
-    monkeypatch.setattr(cog, "_play_resolved", started)
     await cog._on_music_end(guild.id, session.generation)
     assert ctx2.sent_message and not ctx2.sent_message.deleted
     assert ctx2.sent_message.edits[-1]["view"] is view
     assert "Второй" in ctx2.sent_message.edits[-1]["embed"].description
+    panel_message = ctx2.sent_message
     await cog.stop(ctx2)
     assert view.timeout is not None
     await view.on_timeout()
-    assert ctx2.sent_message is not None
+    assert panel_message.deleted
     assert session.panel is None
+    await cog.cog_unload()
+
+
+async def test_stop_during_lookup_cannot_restart_queue(harness: Any) -> None:
+    cog = harness.bot.get_cog("VoiceFeature")
+    session = cog.session_for(7)
+    voice = FakeVoice()
+    track = QueuedTrack("Стоп", "https://www.youtube.com/watch?v=abc123def45")
+    session.queue.enqueue([track])
+    media = FakeMedia([track])
+
+    async def resolve(request: Any) -> Any:
+        cog.stop_current(7, voice)
+        return await media.resolve(request)
+
+    harness.bot.services.media.resolve = resolve
+    assert await cog._advance_locked(7, voice, session) == "Запуск отменён."
+    assert session.queue.is_idle() and not voice.is_playing()
     await cog.cog_unload()
 
 

@@ -246,6 +246,21 @@ async def test_radio_panel_controls_and_access(harness: Any, radio_ctx: Any) -> 
     await cog.cog_unload()
 
 
+async def test_only_current_stream_end_releases_player(harness: Any, radio_ctx: Any) -> None:
+    cog = harness.bot.get_cog("VoiceFeature")
+    await cog.radio(radio_ctx, station_name="wefunk")
+    session = cog.session_for(7)
+    panel = session.panel
+    await cog._on_radio_end(7, session.generation)
+    assert session.radio and panel.timeout is None
+    radio_ctx.voice_client.stop()
+    await cog._on_radio_end(7, session.generation - 1)
+    assert session.radio and panel.timeout is None
+    await cog._on_radio_end(7, session.generation)
+    assert session.radio is None and panel.timeout is not None
+    await cog.cog_unload()
+
+
 async def test_stop_during_radio_start_cancels_backups(harness: Any, radio_ctx: Any) -> None:
     cog = harness.bot.get_cog("VoiceFeature")
 
