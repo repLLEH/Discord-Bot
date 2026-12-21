@@ -52,14 +52,15 @@ def board(harness: Any) -> Any:
 
 async def test_guild_admin_only(board: Any) -> None:
     assert board.bot.get_command("зал") is board.bot.get_command("starboard") is board.command
-    ctx = SimpleNamespace(guild=None, bot=board.bot, command=None, permissions=discord.Permissions.none())
+    # discord.py may reorder checks between bot instances, so isolate each failure.
+    ctx = SimpleNamespace(guild=None, bot=board.bot, command=None, permissions=discord.Permissions(administrator=True))
     with pytest.raises(commands.NoPrivateMessage):
         await board.command.can_run(ctx)
     ctx.guild = board.guild
+    assert await board.command.can_run(ctx)
+    ctx.permissions = discord.Permissions.none()
     with pytest.raises(commands.MissingPermissions):
         await board.command.can_run(ctx)
-    ctx.permissions.administrator = True
-    assert await board.command.can_run(ctx)
 
 
 async def test_explicit_setup_status_disable_and_reload(board: Any) -> None:

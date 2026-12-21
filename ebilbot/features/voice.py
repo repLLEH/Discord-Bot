@@ -14,7 +14,7 @@ from ebilbot.command_guard import log_failure, safe_reply
 from ebilbot.domain.failures import public_failure_reason
 from ebilbot.domain.media import MediaRequest, lookup_failure_reason, parse_media_request
 from ebilbot.domain.player import volume_factor
-from ebilbot.domain.queue import IDLE_DISCONNECT_SECONDS, QUEUE_PAGE_SIZE, QueuedTrack, TrackQueue
+from ebilbot.domain.queue import ALONE_DISCONNECT_SECONDS, IDLE_DISCONNECT_SECONDS, QUEUE_PAGE_SIZE, QueuedTrack, TrackQueue
 from ebilbot.domain.radio import (
     DEBUG_STREAM_URL,
     DEBUG_VARIANTS,
@@ -47,6 +47,7 @@ class GuildPlayback:
     announce_channel_id: int | None = None
     generation: int = 0
     idle_task: asyncio.Task[None] | None = None
+    alone_task: asyncio.Task[None] | None = None
     radio: Station | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     panel_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -65,6 +66,7 @@ class VoiceFeature(Feature):
     async def cog_unload(self) -> None:
         for session in self._sessions.values():
             self._cancel_idle(session)
+            self._cancel_alone(session)
             if session.panel is not None:
                 session.panel.stop()
         self._sessions.clear()
@@ -111,15 +113,64 @@ class VoiceFeature(Feature):
         if voice is None:
             await ctx.reply("❌ Я не подключен к голосовому каналу")
             return
-        session = self._session(ctx)
+        await self._disconnect_session(self._session(ctx), voice)
+        await ctx.reply("✅ Отключился от голосового канала")
+
+    @commands.Cog.listener()
+    async def on_voice_state_update(
+        self, member: discord.Member, before: discord.VoiceState, after: discord.VoiceState
+    ) -> None:
+        del before, after
+        guild = member.guild
+        voice = guild.voice_client
+        session = self._sessions.get(guild.id)
+        if not _is_voice_client(voice) or not voice.is_connected():
+            if session is not None:
+                self._cancel_alone(session)
+            return
+        session = self.session_for(guild.id)
+        if _has_listeners(voice):
+            self._cancel_alone(session)
+        elif session.alone_task is None or session.alone_task.done():
+            session.alone_task = asyncio.create_task(self._alone_disconnect(guild.id, session, voice))
+
+    async def _alone_disconnect(self, guild_id: int, session: GuildPlayback, voice: discord.VoiceClient) -> None:
+        try:
+            # Someone briefly reconnecting or switching channels should not stop the music.
+            await asyncio.sleep(ALONE_DISCONNECT_SECONDS)
+        except asyncio.CancelledError:
+            return
+        session.alone_task = None
+        if not voice.is_connected() or _has_listeners(voice):
+            return
+        try:
+            await self._disconnect_session(session, voice)
+        except Exception as exc:
+            log_failure("Empty voice disconnect", exc)
+            return
+        channel = self._announce_channel(session)
+        if channel is not None:
+            try:
+                await channel.send("Отключился: в голосовом канале никого не осталось.")
+            except Exception as exc:
+                log_failure("Empty voice notice", exc)
+        logger.info("Left empty voice channel guild=%s", guild_id)
+
+    async def _disconnect_session(self, session: GuildPlayback, voice: Any) -> None:
         self._cancel_idle(session)
+        self._cancel_alone(session)
         session.generation += 1
         session.queue.clear_all()
         session.radio = None
         if session.panel is not None:
             await session.panel.retire()
         await voice.disconnect(force=False)
-        await ctx.reply("✅ Отключился от голосового канала")
+
+    def _cancel_alone(self, session: GuildPlayback) -> None:
+        task = session.alone_task
+        session.alone_task = None
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
 
     @commands.command(name="stop", aliases=["стоп"], brief="остановить звук и очистить очередь")
     @commands.guild_only()
@@ -788,6 +839,11 @@ def _is_voice_client(voice: object) -> TypeGuard[discord.VoiceClient]:
         and hasattr(voice, "is_connected")
         and hasattr(voice, "disconnect")
     )
+
+
+def _has_listeners(voice: Any) -> bool:
+    members = getattr(getattr(voice, "channel", None), "members", ())
+    return any(not member.bot for member in members)
 
 
 def _voice_busy(voice: Any) -> bool:
