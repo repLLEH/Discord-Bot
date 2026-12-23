@@ -43,7 +43,7 @@ class StarboardSettings:
     channel_id: int | None = None
     emoji: str = "⭐"
     threshold: int = 5
-    any_reactions: bool = False
+    any_reactions: bool = True
 
     def matches(self, name: str | None, emoji_id: int | None) -> bool:
         custom = _CUSTOM.fullmatch(self.emoji)

@@ -12,6 +12,9 @@ from discord.ext import commands
 from ebilbot.command_guard import guard_interaction
 from ebilbot.domain.panel import (
     CONTROL_SECTION,
+    CONTROL_STARBOARD_CHANNEL,
+    CONTROL_STARBOARD_EMOJI,
+    CONTROL_STARBOARD_THRESHOLD,
     CONTROL_TWITCH_ADD,
     CONTROL_TWITCH_DESTINATION,
     CONTROL_TWITCH_MESSAGE,
@@ -55,7 +58,7 @@ class SettingsPanelFeature(Feature):
     @commands.command(
         name="панель",
         aliases=["panel", "настройки"],
-        brief="кнопки настроек журнала, каналов, Twitch, системы и радио (администраторы)",
+        brief="кнопки настроек журнала, каналов, Twitch, системы, радио и зала славы (администраторы)",
     )
     @commands.guild_only()
     @commands.has_permissions(administrator=True)
@@ -136,7 +139,44 @@ class SettingsPanel(discord.ui.View):
         if custom_id == CONTROL_TWITCH_MESSAGE:
             await self._open_message_modal(interaction, values)
             return
+        if custom_id == CONTROL_STARBOARD_THRESHOLD:
+            current = str(self.services.store.starboard_settings(self.guild_id).threshold)
+            await interaction.response.send_modal(StarboardThresholdModal(self, current))
+            return
+        if custom_id == CONTROL_STARBOARD_EMOJI:
+            current = self.services.store.starboard_settings(self.guild_id).emoji
+            await interaction.response.send_modal(StarboardEmojiModal(self, current))
+            return
+        if custom_id == CONTROL_STARBOARD_CHANNEL:
+            blocked = _starboard_channel_blocker(interaction.guild, self.services.store, self.guild_id, values)
+            if blocked is not None:
+                await interaction.response.send_message(blocked, ephemeral=True)
+                return
         effect = apply_control(self.services.store, self.guild_id, custom_id, values)
+        await self.redraw(
+            interaction,
+            section=self.section,
+            twitch_channel_id=self.twitch_channel_id,
+            notice=effect.notice,
+        )
+
+    @guard_interaction
+    async def submit_starboard_threshold(self, interaction: discord.Interaction[Any], raw: str) -> None:
+        if not await _guard(interaction, self.guild_id):
+            return
+        effect = apply_control(self.services.store, self.guild_id, CONTROL_STARBOARD_THRESHOLD, (raw,))
+        await self.redraw(
+            interaction,
+            section=self.section,
+            twitch_channel_id=self.twitch_channel_id,
+            notice=effect.notice,
+        )
+
+    @guard_interaction
+    async def submit_starboard_emoji(self, interaction: discord.Interaction[Any], raw: str) -> None:
+        if not await _guard(interaction, self.guild_id):
+            return
+        effect = apply_control(self.services.store, self.guild_id, CONTROL_STARBOARD_EMOJI, (raw,))
         await self.redraw(
             interaction,
             section=self.section,
@@ -307,6 +347,36 @@ class PanelChannelSelect(discord.ui.ChannelSelect["SettingsPanel"]):
             await view.handle(interaction, self.custom_id, tuple(str(channel.id) for channel in self.values))
 
 
+class StarboardThresholdModal(discord.ui.Modal):
+    def __init__(self, panel: SettingsPanel, current: str) -> None:
+        super().__init__(title="Порог зала славы")
+        self.panel = panel
+        self.value_input: discord.ui.TextInput[Any] = discord.ui.TextInput(
+            label="Число реакций",
+            default=current,
+            max_length=4,
+        )
+        self.add_item(self.value_input)
+
+    async def on_submit(self, interaction: discord.Interaction[Any]) -> None:
+        await self.panel.submit_starboard_threshold(interaction, str(self.value_input.value))
+
+
+class StarboardEmojiModal(discord.ui.Modal):
+    def __init__(self, panel: SettingsPanel, current: str) -> None:
+        super().__init__(title="Реакция зала славы")
+        self.panel = panel
+        self.value_input: discord.ui.TextInput[Any] = discord.ui.TextInput(
+            label="Эмодзи",
+            default=current[:64],
+            max_length=64,
+        )
+        self.add_item(self.value_input)
+
+    async def on_submit(self, interaction: discord.Interaction[Any]) -> None:
+        await self.panel.submit_starboard_emoji(interaction, str(self.value_input.value))
+
+
 class TwitchAddModal(discord.ui.Modal):
     def __init__(self, panel: SettingsPanel) -> None:
         super().__init__(title="Подписка Twitch")
@@ -377,6 +447,30 @@ async def _guard(interaction: discord.Interaction[Any], panel_guild_id: int) -> 
     return False
 
 
+def _starboard_channel_blocker(
+    guild: object | None,
+    store: StateStore,
+    guild_id: int,
+    values: tuple[str, ...],
+) -> str | None:
+    channel_id = _parse_id(values)
+    if channel_id is None:
+        return "Некорректный канал зала славы."
+    getter = getattr(guild, "get_channel", None)
+    channel = getter(channel_id) if callable(getter) else None
+    if not isinstance(channel, discord.TextChannel):
+        return "Укажите текстовый канал этого сервера."
+    if not store.allows(guild_id, channel.id):
+        return "Сначала разрешите боту этот канал командой `!канал добавить` в нём."
+    me = getattr(guild, "me", None)
+    if me is None:
+        return "Боту нужны права видеть канал, отправлять сообщения и встраивать ссылки."
+    permissions = channel.permissions_for(me)
+    if not (permissions.view_channel and permissions.send_messages and permissions.embed_links):
+        return "Боту нужны права видеть канал, отправлять сообщения и встраивать ссылки."
+    return None
+
+
 def _parse_id(values: tuple[str, ...]) -> int | None:
     if not values or not values[0].isdigit() or int(values[0]) <= 0:
         return None
@@ -394,6 +488,9 @@ def _snapshot_ids(store: StateStore, guild_id: int) -> list[int]:
     radio = store.radio_channel(guild_id)
     if radio is not None:
         ids.append(radio)
+    starboard = store.starboard_settings(guild_id).channel_id
+    if starboard is not None:
+        ids.append(starboard)
     for subscription in store.twitch_subscriptions(guild_id):
         ids.append(subscription.discord_channel_id)
     return ids

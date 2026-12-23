@@ -65,27 +65,29 @@ async def test_guild_admin_only(board: Any) -> None:
 
 async def test_explicit_setup_status_disable_and_reload(board: Any) -> None:
     store = board.store
-    assert store.starboard_settings(1) == StarboardSettings(None, "⭐", 5)
+    assert store.starboard_settings(1) == StarboardSettings()
+    assert store.starboard_settings(1).any_reactions is True
     await board.command(board.ctx)
     assert "выключен" in board.ctx.messages[-1]["content"]
+    assert "любые" in board.ctx.messages[-1]["content"]
     await board.command(board.ctx, args="порог 3")
     await board.command(board.ctx, args="эмодзи 🔥")
-    await board.command(board.ctx, args="любые включить")
+    await board.command(board.ctx, args="любые выключить")
     assert store.starboard_settings(1).channel_id is None
-    assert store.starboard_settings(1).any_reactions is True
+    assert store.starboard_settings(1).any_reactions is False
     await board.command(board.ctx, args="канал <#20>")
     await board.command(board.ctx, args="статус")
     assert "<#20>" in board.ctx.messages[-1]["content"]
-    assert "любые" in board.ctx.messages[-1]["content"]
+    assert "🔥" in board.ctx.messages[-1]["content"]
     assert store.protected_message_channels(1) == {20}
     store.add_channel(1, 20)
     store.reset_channels(1)
-    assert StateStore(store.path).starboard_settings(1) == StarboardSettings(20, "🔥", 3, True)
-    assert store.starboard_settings(2) == StarboardSettings()
-    await board.command(board.ctx, args="любые выключить")
     assert StateStore(store.path).starboard_settings(1) == StarboardSettings(20, "🔥", 3, False)
+    assert store.starboard_settings(2) == StarboardSettings()
+    await board.command(board.ctx, args="любые включить")
+    assert StateStore(store.path).starboard_settings(1) == StarboardSettings(20, "🔥", 3, True)
     await board.command(board.ctx, args="выключить")
-    assert StateStore(store.path).starboard_settings(1) == StarboardSettings(None, "🔥", 3)
+    assert StateStore(store.path).starboard_settings(1) == StarboardSettings(None, "🔥", 3, True)
     assert store.protected_message_channels(1) == set()
 
 
@@ -115,7 +117,7 @@ async def test_invalid_settings_do_not_enable_or_overwrite(board: Any) -> None:
 
 async def test_ignores_disabled_dms_other_reactions_and_destination(board: Any) -> None:
     await board.react(board.event)
-    board.store.set_starboard_settings(1, StarboardSettings(20))
+    board.store.set_starboard_settings(1, StarboardSettings(20, any_reactions=False))
     board.event.guild_id = None
     await board.react(board.event)
     board.event.guild_id = 1
@@ -129,7 +131,7 @@ async def test_ignores_disabled_dms_other_reactions_and_destination(board: Any) 
 
 
 async def test_threshold_quote_image_and_no_reposts_across_restart(board: Any) -> None:
-    board.store.set_starboard_settings(1, StarboardSettings(20))
+    board.store.set_starboard_settings(1, StarboardSettings(20, any_reactions=False))
     board.message.reactions = [SimpleNamespace(emoji="🔥", count=9), SimpleNamespace(emoji="⭐", count=4)]
     await board.react(board.event)
     board.target.send.assert_not_awaited()
@@ -163,13 +165,13 @@ async def test_concurrent_fetches_can_only_publish_once(board: Any) -> None:
     board.target.send.assert_awaited_once()
 
 
-def test_legacy_starboard_json_keeps_selected_emoji(tmp_path: Any) -> None:
+def test_legacy_starboard_json_defaults_to_any_reactions(tmp_path: Any) -> None:
     path = tmp_path / "state.json"
     path.write_text(
         '{"guilds": {"1": {"starboard": {"channel_id": 20, "emoji": "⭐", "threshold": 5}}}}\n',
         encoding="utf-8",
     )
-    assert StateStore(path).starboard_settings(1) == StarboardSettings(20, "⭐", 5, False)
+    assert StateStore(path).starboard_settings(1) == StarboardSettings(20, "⭐", 5, True)
 
 
 async def test_any_reactions_count_the_added_emoji(board: Any) -> None:
@@ -197,6 +199,7 @@ async def test_custom_emoji_compares_ids_not_names(board: Any) -> None:
     for emoji in ("❤️", "👩🏽‍🚀", "🇧🇾", "1️⃣"):
         assert valid_emoji(emoji)
     await board.command(board.ctx, args="emoji <a:cat:123456789012345678>")
+    await board.command(board.ctx, args="любые выключить")
     await board.command(board.ctx, args="channel 20")
     board.event.emoji = discord.PartialEmoji(name="cat", id=123456789012345679)
     await board.react(board.event)

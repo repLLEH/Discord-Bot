@@ -19,7 +19,14 @@ from ebilbot.domain.panel import (
     CONTROL_TWITCH_REMOVE,
     SECTION_AUDIT,
     SECTION_CHANNELS,
+    SECTION_STARBOARD,
     SECTION_TWITCH,
+    CONTROL_STARBOARD_ANY_OFF,
+    CONTROL_STARBOARD_ANY_ON,
+    CONTROL_STARBOARD_CHANNEL,
+    CONTROL_STARBOARD_EMOJI,
+    CONTROL_STARBOARD_OFF,
+    CONTROL_STARBOARD_THRESHOLD,
     apply_control,
     apply_twitch_add,
     apply_twitch_message,
@@ -32,6 +39,7 @@ from ebilbot.domain.panel import (
     take_snapshot,
     twitch_add_blockers,
 )
+from ebilbot.domain.starboard import StarboardSettings
 from ebilbot.features.settings_panel import SettingsPanel
 from ebilbot.store import StateStore
 from tests.fakes import FakeChannel, FakeCtx, FakeGuild
@@ -185,3 +193,57 @@ async def test_panel_command_opens_the_audit_view(harness: Any) -> None:
     assert "voice_move" in embed.description
     assert "вкл" in embed.description
     assert "администратор" in embed.footer.text.lower()
+
+
+def test_starboard_panel_controls_write_the_same_store(tmp_path: Any) -> None:
+    store = StateStore(tmp_path / "state.json")
+    snapshot = take_snapshot(store, 7, "зал", None)
+    assert snapshot.section == SECTION_STARBOARD
+    assert snapshot.starboard == StarboardSettings()
+    labels = {item.custom_id: item.label for item in controls_for(snapshot)}
+    assert labels[CONTROL_STARBOARD_CHANNEL] == "Канал зала славы"
+    assert labels[CONTROL_STARBOARD_OFF] == "Выключить зал"
+    assert labels[CONTROL_STARBOARD_ANY_ON] == "Любые вкл"
+    assert labels[CONTROL_STARBOARD_ANY_OFF] == "Любые выкл"
+    assert labels[CONTROL_STARBOARD_THRESHOLD] == "Задать порог"
+    assert labels[CONTROL_STARBOARD_EMOJI] == "Задать реакцию"
+    text = render_panel(snapshot)
+    assert "выключен" in text.description
+    assert "Любые реакции: вкл" in text.description
+
+    store.add_channel(7, 10)
+    blocked = apply_control(store, 7, CONTROL_STARBOARD_CHANNEL, ("20",))
+    assert not blocked.ok
+    store.add_channel(7, 20)
+    assert apply_control(store, 7, CONTROL_STARBOARD_CHANNEL, ("20",)).ok
+    assert apply_control(store, 7, CONTROL_STARBOARD_THRESHOLD, ("7",)).ok
+    assert apply_control(store, 7, CONTROL_STARBOARD_EMOJI, ("🔥",)).ok
+    assert apply_control(store, 7, CONTROL_STARBOARD_ANY_OFF).ok
+    assert store.starboard_settings(7) == StarboardSettings(20, "🔥", 7, False)
+    enabled = take_snapshot(store, 7, SECTION_STARBOARD, None)
+    assert "<#20>" in render_panel(enabled).description
+    assert "🔥" in render_panel(enabled).description
+    assert apply_control(store, 7, CONTROL_STARBOARD_ANY_ON).ok
+    assert store.starboard_settings(7).any_reactions is True
+    assert not apply_control(store, 7, CONTROL_STARBOARD_THRESHOLD, ("0",)).ok
+    assert not apply_control(store, 7, CONTROL_STARBOARD_EMOJI, ("текст",)).ok
+    assert apply_control(store, 7, CONTROL_STARBOARD_OFF).ok
+    assert store.starboard_settings(7) == StarboardSettings(None, "🔥", 7, True)
+    assert normalize_section("starboard") == SECTION_STARBOARD
+
+
+async def test_panel_command_opens_the_starboard_view(harness: Any) -> None:
+    cog = harness.bot.get_cog("SettingsPanelFeature")
+    assert cog is not None
+    guild = FakeGuild(3)
+    ctx = FakeCtx(guild, guild.add(FakeChannel(9, "mods")))
+    await cog.panel(ctx, section="зал")
+    view = ctx.messages[0]["view"]
+    assert isinstance(view, SettingsPanel)
+    custom_ids = [item.custom_id for item in view.children]
+    assert CONTROL_STARBOARD_CHANNEL in custom_ids
+    assert CONTROL_STARBOARD_THRESHOLD in custom_ids
+    assert CONTROL_STARBOARD_EMOJI in custom_ids
+    embed = ctx.messages[0]["embed"]
+    assert embed.title == "⭐ Зал славы"
+    assert "Любые реакции: вкл" in embed.description

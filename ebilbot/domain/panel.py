@@ -7,11 +7,12 @@ The functions here do not import discord.py, so tests can run them without a gat
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ebilbot.domain.audit import EVENT_TYPES, KNOWN_EVENT_KEYS, clip, event_title, resolve_event_key
 from ebilbot.domain.cleanup import cleanup_status
 from ebilbot.domain.radio import ROTATION, SELECTABLE, STATION_INDEX, Station
+from ebilbot.domain.starboard import MAX_THRESHOLD, StarboardSettings, valid_emoji
 from ebilbot.domain.twitch import default_twitch_message, extract_channel_name
 from ebilbot.store import StateStore
 
@@ -20,7 +21,10 @@ SECTION_CHANNELS = "channels"
 SECTION_TWITCH = "twitch"
 SECTION_BOT = "bot"
 SECTION_RADIO = "radio"
-SECTIONS: frozenset[str] = frozenset({SECTION_AUDIT, SECTION_CHANNELS, SECTION_TWITCH, SECTION_BOT, SECTION_RADIO})
+SECTION_STARBOARD = "starboard"
+SECTIONS: frozenset[str] = frozenset(
+    {SECTION_AUDIT, SECTION_CHANNELS, SECTION_TWITCH, SECTION_BOT, SECTION_RADIO, SECTION_STARBOARD}
+)
 
 CONTROL_SECTION = "ebil:panel:section"
 CONTROL_AUDIT_CHANNEL = "ebil:audit:channel"
@@ -45,6 +49,12 @@ CONTROL_RADIO_BACKUPS = "ebil:radio:backups"
 CONTROL_RADIO_DEFAULTS = "ebil:radio:defaults"
 CONTROL_CLEANUP_ON = "ebil:bot:cleanup_on"
 CONTROL_CLEANUP_OFF = "ebil:bot:cleanup_off"
+CONTROL_STARBOARD_CHANNEL = "ebil:starboard:channel"
+CONTROL_STARBOARD_OFF = "ebil:starboard:off"
+CONTROL_STARBOARD_ANY_ON = "ebil:starboard:any_on"
+CONTROL_STARBOARD_ANY_OFF = "ebil:starboard:any_off"
+CONTROL_STARBOARD_THRESHOLD = "ebil:starboard:threshold"
+CONTROL_STARBOARD_EMOJI = "ebil:starboard:emoji"
 
 PANEL_FOOTER = "Кнопки доступны администратору. Команды с ! продолжают работать. Панель слушает 15 минут, затем сообщение удаляется."
 
@@ -83,6 +93,7 @@ class PanelSnapshot:
     radio_rotation: tuple[Station, ...]
     cleanup_enabled: bool
     cleanup_seconds: int
+    starboard: StarboardSettings
 
 
 @dataclass(frozen=True)
@@ -133,6 +144,8 @@ def normalize_section(raw: str) -> str:
         return SECTION_BOT
     if text in {SECTION_RADIO, "радио"}:
         return SECTION_RADIO
+    if text in {SECTION_STARBOARD, "зал", "слава", "star"}:
+        return SECTION_STARBOARD
     return SECTION_AUDIT
 
 
@@ -173,6 +186,7 @@ def take_snapshot(
         radio_rotation=store.radio_rotation(guild_id),
         cleanup_enabled=cleanup.enabled,
         cleanup_seconds=cleanup.seconds,
+        starboard=store.starboard_settings(guild_id),
     )
 
 
@@ -187,6 +201,8 @@ def controls_for(snapshot: PanelSnapshot) -> tuple[ControlSpec, ...]:
         items.extend(_bot_controls())
     elif section == SECTION_RADIO:
         items.extend(_radio_controls(snapshot))
+    elif section == SECTION_STARBOARD:
+        items.extend(_starboard_controls())
     else:
         items.extend(_audit_controls(snapshot))
     return tuple(items)
@@ -206,6 +222,9 @@ def render_panel(snapshot: PanelSnapshot, *, notice: str | None = None) -> Panel
     elif snapshot.section == SECTION_BOT:
         title = "🤖 Бот"
         lines.extend(_bot_lines(snapshot))
+    elif snapshot.section == SECTION_STARBOARD:
+        title = "⭐ Зал славы"
+        lines.extend(_starboard_lines(snapshot))
     elif snapshot.section == SECTION_RADIO:
         title = "📻 Настройки радио"
         primary, *backups = snapshot.radio_rotation
@@ -320,6 +339,42 @@ def apply_control(
     if custom_id == CONTROL_CLEANUP_OFF:
         store.set_cleanup(guild_id, enabled=False)
         return PanelEffect(True, "Очистка выключена.")
+    if custom_id == CONTROL_STARBOARD_CHANNEL:
+        channel_id = _first_id(values)
+        if channel_id is None:
+            return PanelEffect(False, "Некорректный канал зала славы.")
+        if not store.allows(guild_id, channel_id):
+            return PanelEffect(False, "Сначала разрешите боту этот канал командой `!канал добавить` в нём.")
+        settings = replace(store.starboard_settings(guild_id), channel_id=channel_id)
+        store.set_starboard_settings(guild_id, settings)
+        return PanelEffect(True, f"Зал славы: <#{channel_id}>.")
+    if custom_id == CONTROL_STARBOARD_OFF:
+        settings = replace(store.starboard_settings(guild_id), channel_id=None)
+        store.set_starboard_settings(guild_id, settings)
+        return PanelEffect(True, "Зал славы выключен.")
+    if custom_id == CONTROL_STARBOARD_ANY_ON:
+        settings = replace(store.starboard_settings(guild_id), any_reactions=True)
+        store.set_starboard_settings(guild_id, settings)
+        return PanelEffect(True, "Зал славы считает любые реакции.")
+    if custom_id == CONTROL_STARBOARD_ANY_OFF:
+        settings = replace(store.starboard_settings(guild_id), any_reactions=False)
+        store.set_starboard_settings(guild_id, settings)
+        emoji = store.starboard_settings(guild_id).emoji
+        return PanelEffect(True, f"Зал славы снова считает только {emoji}.")
+    if custom_id == CONTROL_STARBOARD_THRESHOLD:
+        raw = next(iter(values), "").strip()
+        if not raw.isdecimal() or not 1 <= int(raw) <= MAX_THRESHOLD:
+            return PanelEffect(False, f"Укажите целое число реакций от 1 до {MAX_THRESHOLD}.")
+        settings = replace(store.starboard_settings(guild_id), threshold=int(raw))
+        store.set_starboard_settings(guild_id, settings)
+        return PanelEffect(True, f"Порог зала славы: {settings.threshold}.")
+    if custom_id == CONTROL_STARBOARD_EMOJI:
+        emoji = next(iter(values), "").strip()
+        if not valid_emoji(emoji):
+            return PanelEffect(False, "Укажите один эмодзи, например 🔥, или эмодзи сервера.")
+        settings = replace(store.starboard_settings(guild_id), emoji=emoji)
+        store.set_starboard_settings(guild_id, settings)
+        return PanelEffect(True, f"Реакция зала славы: {emoji}.")
     if custom_id == CONTROL_TWITCH_REMOVE:
         name = extract_channel_name(next(iter(values), ""))
         if not name:
@@ -395,6 +450,7 @@ def _section_spec(section: str) -> ControlSpec:
         OptionSpec(SECTION_TWITCH, "Twitch", default=section == SECTION_TWITCH, description="Уведомления о стримах"),
         OptionSpec(SECTION_BOT, "Бот", default=section == SECTION_BOT, description="Система, радио, очистка"),
         OptionSpec(SECTION_RADIO, "Радио", default=section == SECTION_RADIO, description="Станции и канал команд"),
+        OptionSpec(SECTION_STARBOARD, "Зал славы", default=section == SECTION_STARBOARD, description="Канал, порог и реакции"),
     )
     return ControlSpec("select", CONTROL_SECTION, "Раздел", 0, options=options, min_values=1, max_values=1)
 
@@ -429,6 +485,17 @@ def _radio_controls(snapshot: PanelSnapshot) -> list[ControlSpec]:
         ControlSpec("channel", CONTROL_RADIO_CHANNEL, "Канал голосовых команд", 3),
         ControlSpec("button", CONTROL_RADIO_DEFAULTS, "Сбросить станции", 4),
         ControlSpec("button", CONTROL_RADIO_RESET, "Сбросить канал радио", 4),
+    ]
+
+
+def _starboard_controls() -> list[ControlSpec]:
+    return [
+        ControlSpec("channel", CONTROL_STARBOARD_CHANNEL, "Канал зала славы", 1),
+        ControlSpec("button", CONTROL_STARBOARD_OFF, "Выключить зал", 2, style="danger"),
+        ControlSpec("button", CONTROL_STARBOARD_ANY_ON, "Любые вкл", 2, style="primary"),
+        ControlSpec("button", CONTROL_STARBOARD_ANY_OFF, "Любые выкл", 2, style="secondary"),
+        ControlSpec("button", CONTROL_STARBOARD_THRESHOLD, "Задать порог", 3),
+        ControlSpec("button", CONTROL_STARBOARD_EMOJI, "Задать реакцию", 4),
     ]
 
 
@@ -534,6 +601,20 @@ def _bot_lines(snapshot: PanelSnapshot) -> list[str]:
         f"Команды радио: {radio}.",
         cleanup_status(snapshot.cleanup_enabled, snapshot.cleanup_seconds),
         "Журнал, зал славы, панели, видео и уведомления Twitch не удаляются.",
+    ]
+
+
+def _starboard_lines(snapshot: PanelSnapshot) -> list[str]:
+    settings = snapshot.starboard
+    channel = "выключен" if settings.channel_id is None else f"<#{settings.channel_id}>"
+    reaction = "любые" if settings.any_reactions else settings.emoji
+    return [
+        f"Канал: {channel}.",
+        f"Реакция: {reaction}.",
+        f"Порог: {settings.threshold}.",
+        "Любые реакции: " + ("вкл" if settings.any_reactions else "выкл") + ".",
+        "Чтобы включить зал, выберите канал. Порог и реакцию задают кнопки с формой.",
+        "При ограниченном списке каналов разрешите и зал, и источники.",
     ]
 
 

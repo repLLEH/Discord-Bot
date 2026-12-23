@@ -256,7 +256,7 @@ class StateStore:
         channel = raw.get("channel_id")
         emoji = raw.get("emoji")
         threshold = raw.get("threshold")
-        any_reactions = raw.get("any_reactions", False)
+        any_reactions = raw.get("any_reactions", True)
         if (
             (channel is not None and (type(channel) is not int or channel <= 0))
             or not isinstance(emoji, str)
