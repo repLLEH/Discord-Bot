@@ -34,12 +34,22 @@ def log_failure(scope: str, exc: BaseException) -> None:
     logger.error("%s failed: %s", scope, type(exc).__name__, exc_info=exc)
 
 
-async def safe_reply(ctx: Any, text: str, *, command_name: str | None = None) -> None:
-    """Reply to the user. A send failure is logged and does not propagate."""
+async def safe_reply(
+    ctx: Any,
+    text: str,
+    *,
+    command_name: str | None = None,
+    redirect: bool = True,
+) -> None:
+    """Reply to the user. A send failure is logged and does not propagate.
+
+    ``redirect=False`` keeps the text as a reply to the command even when a
+    system channel is configured.
+    """
 
     label = command_name or _command_label(ctx)
     try:
-        if await _send_system_notice(ctx, text):
+        if redirect and await _send_system_notice(ctx, text):
             return
         await ctx.reply(text)
     except Exception as exc:

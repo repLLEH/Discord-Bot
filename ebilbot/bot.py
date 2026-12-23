@@ -106,7 +106,7 @@ class EbilBot(commands.Bot):
             return
         if isinstance(error, commands.CommandNotFound):
             logger.info("Unknown command")
-            await safe_reply(context, UNKNOWN.format(prefix=prefix), command_name=name)
+            await safe_reply(context, UNKNOWN.format(prefix=prefix), command_name=name, redirect=False)
             return
         if isinstance(error, commands.MissingPermissions):
             logger.info("Command %s rejected: %s", name, type(error).__name__)

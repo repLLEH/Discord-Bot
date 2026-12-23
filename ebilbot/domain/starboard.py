@@ -25,14 +25,33 @@ def valid_emoji(value: str) -> bool:
     return len(value) <= 64 and bool(_CUSTOM.fullmatch(value) or _UNICODE.fullmatch(value))
 
 
+def same_emoji(
+    left_name: str | None,
+    left_id: int | None,
+    right_name: str | None,
+    right_id: int | None,
+) -> bool:
+    """Compare Discord reaction identities, ignoring the emoji presentation selector."""
+
+    if left_id is not None or right_id is not None:
+        return left_id is not None and left_id == right_id
+    return (left_name or "").replace("\ufe0f", "") == (right_name or "").replace("\ufe0f", "")
+
+
 @dataclass(frozen=True)
 class StarboardSettings:
     channel_id: int | None = None
     emoji: str = "⭐"
     threshold: int = 5
+    any_reactions: bool = False
 
     def matches(self, name: str | None, emoji_id: int | None) -> bool:
         custom = _CUSTOM.fullmatch(self.emoji)
         if custom:
             return emoji_id == int(custom[1])
-        return emoji_id is None and (name or "").replace("\ufe0f", "") == self.emoji.replace("\ufe0f", "")
+        return same_emoji(name, emoji_id, self.emoji, None)
+
+    def accepts(self, name: str | None, emoji_id: int | None) -> bool:
+        """Whether this added reaction can publish the message."""
+
+        return self.any_reactions or self.matches(name, emoji_id)

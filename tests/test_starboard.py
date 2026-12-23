@@ -10,7 +10,7 @@ import discord
 import pytest
 from discord.ext import commands
 
-from ebilbot.domain.starboard import StarboardSettings, valid_emoji
+from ebilbot.domain.starboard import StarboardSettings, same_emoji, valid_emoji
 from ebilbot.store import StateStore
 from tests.fakes import FakeCtx
 
@@ -70,22 +70,37 @@ async def test_explicit_setup_status_disable_and_reload(board: Any) -> None:
     assert "выключен" in board.ctx.messages[-1]["content"]
     await board.command(board.ctx, args="порог 3")
     await board.command(board.ctx, args="эмодзи 🔥")
+    await board.command(board.ctx, args="любые включить")
     assert store.starboard_settings(1).channel_id is None
+    assert store.starboard_settings(1).any_reactions is True
     await board.command(board.ctx, args="канал <#20>")
     await board.command(board.ctx, args="статус")
     assert "<#20>" in board.ctx.messages[-1]["content"]
+    assert "любые" in board.ctx.messages[-1]["content"]
     assert store.protected_message_channels(1) == {20}
     store.add_channel(1, 20)
     store.reset_channels(1)
-    assert StateStore(store.path).starboard_settings(1) == StarboardSettings(20, "🔥", 3)
+    assert StateStore(store.path).starboard_settings(1) == StarboardSettings(20, "🔥", 3, True)
     assert store.starboard_settings(2) == StarboardSettings()
+    await board.command(board.ctx, args="любые выключить")
+    assert StateStore(store.path).starboard_settings(1) == StarboardSettings(20, "🔥", 3, False)
     await board.command(board.ctx, args="выключить")
     assert StateStore(store.path).starboard_settings(1) == StarboardSettings(None, "🔥", 3)
     assert store.protected_message_channels(1) == set()
 
 
 async def test_invalid_settings_do_not_enable_or_overwrite(board: Any) -> None:
-    for args in ("канал", "канал 99", "порог 0", "порог 1001", "порог Ⅲ", "эмодзи текст", "эмодзи ⭐🔥"):
+    for args in (
+        "канал",
+        "канал 99",
+        "порог 0",
+        "порог 1001",
+        "порог Ⅲ",
+        "эмодзи текст",
+        "эмодзи ⭐🔥",
+        "любые",
+        "любые может",
+    ):
         await board.command(board.ctx, args=args)
         assert not board.ctx.messages[-1]["content"].startswith("✅")
     board.store.add_channel(1, 10)
@@ -146,6 +161,36 @@ async def test_concurrent_fetches_can_only_publish_once(board: Any) -> None:
     board.source.fetch_message.side_effect = fetch
     await asyncio.wait_for(asyncio.gather(board.react(board.event), board.react(board.event)), timeout=2)
     board.target.send.assert_awaited_once()
+
+
+def test_legacy_starboard_json_keeps_selected_emoji(tmp_path: Any) -> None:
+    path = tmp_path / "state.json"
+    path.write_text(
+        '{"guilds": {"1": {"starboard": {"channel_id": 20, "emoji": "⭐", "threshold": 5}}}}\n',
+        encoding="utf-8",
+    )
+    assert StateStore(path).starboard_settings(1) == StarboardSettings(20, "⭐", 5, False)
+
+
+async def test_any_reactions_count_the_added_emoji(board: Any) -> None:
+    assert same_emoji("⭐️", None, "⭐", None)
+    assert not same_emoji("🔥", None, "⭐", None)
+    board.store.set_starboard_settings(1, StarboardSettings(20, any_reactions=True))
+    board.event.emoji = discord.PartialEmoji(name="🔥")
+    board.message.reactions = [SimpleNamespace(emoji="🔥", count=4), SimpleNamespace(emoji="⭐", count=9)]
+    await board.react(board.event)
+    board.target.send.assert_not_awaited()
+    board.message.reactions[0].count = 5
+    await board.react(board.event)
+    embed = board.target.send.await_args.kwargs["embed"]
+    assert "🔥 **5**" in embed.description
+    board.store.set_starboard_settings(1, StarboardSettings(20, any_reactions=False))
+    board.event.message_id = 101
+    board.message.id = 101
+    board.message.reactions = [SimpleNamespace(emoji="🔥", count=5), SimpleNamespace(emoji="⭐", count=4)]
+    board.target.send.reset_mock()
+    await board.react(board.event)
+    board.target.send.assert_not_awaited()
 
 
 async def test_custom_emoji_compares_ids_not_names(board: Any) -> None:

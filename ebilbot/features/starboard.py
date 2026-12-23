@@ -11,7 +11,7 @@ import discord
 from discord.ext import commands
 
 from ebilbot.domain.audit import parse_channel_id
-from ebilbot.domain.starboard import MAX_THRESHOLD, StarboardSettings, valid_emoji
+from ebilbot.domain.starboard import MAX_THRESHOLD, StarboardSettings, same_emoji, valid_emoji
 from ebilbot.registry import Feature, registry
 
 logger = logging.getLogger(__name__)
@@ -20,6 +20,7 @@ _DELIVERY_ERRORS = (discord.DiscordException, aiohttp.ClientError, OSError)
 _USAGE = (
     "В архив попадают только сообщения из общедоступных текстовых каналов без ограничения 18+.\n"
     "`!зал канал #зал-славы` · `!зал эмодзи ⭐` · `!зал порог 5` · "
+    "`!зал любые включить` · `!зал любые выключить` · "
     "`!зал выключить` · `!зал статус`"
 )
 
@@ -67,6 +68,15 @@ class StarboardFeature(Feature):
                 await ctx.reply(f"Укажите целое число реакций от 1 до {MAX_THRESHOLD}.")
                 return
             settings = replace(settings, threshold=int(value))
+        elif action in {"любые", "any", "all"}:
+            flag = value.casefold()
+            if flag in {"включить", "вкл", "on"}:
+                settings = replace(settings, any_reactions=True)
+            elif flag in {"выключить", "выкл", "off"}:
+                settings = replace(settings, any_reactions=False)
+            else:
+                await ctx.reply("Укажите `!зал любые включить` или `!зал любые выключить`.")
+                return
         elif action in {"выключить", "выкл", "off"} and not value:
             settings = replace(settings, channel_id=None)
         else:
@@ -84,7 +94,7 @@ class StarboardFeature(Feature):
         if (
             settings.channel_id is None
             or settings.channel_id == payload.channel_id
-            or not settings.matches(payload.emoji.name, payload.emoji.id)
+            or not settings.accepts(payload.emoji.name, payload.emoji.id)
             or store.starboard_posted(payload.guild_id, payload.message_id)
         ):
             return
@@ -98,7 +108,7 @@ class StarboardFeature(Feature):
             message = await source.fetch_message(payload.message_id)
             if message.author.bot or message.webhook_id is not None:
                 return
-            count = _reaction_count(message, settings)
+            count = _reaction_count(message, settings, payload.emoji)
             if count < settings.threshold or settings != store.starboard_settings(guild.id):
                 return
 
@@ -109,7 +119,7 @@ class StarboardFeature(Feature):
             destination = self._destination(current, settings)
             if destination is None:
                 return
-            embed = _highlight(message, settings.emoji, count)
+            embed = _highlight(message, _display_emoji(settings, payload.emoji), count)
             if not store.claim_starboard_post(guild.id, message.id):
                 return
             try:
@@ -135,7 +145,8 @@ class StarboardFeature(Feature):
 
 def _status(settings: StarboardSettings) -> str:
     channel = f"<#{settings.channel_id}>" if settings.channel_id else "выключен"
-    return f"Зал славы: {channel}. Реакция: {settings.emoji}. Порог: {settings.threshold}."
+    reaction = "любые" if settings.any_reactions else settings.emoji
+    return f"Зал славы: {channel}. Реакция: {reaction}. Порог: {settings.threshold}."
 
 
 def _can_post(channel: discord.TextChannel) -> bool:
@@ -161,16 +172,35 @@ def _public_source(channel: discord.TextChannel) -> bool:
     )
 
 
-def _reaction_count(message: discord.Message, settings: StarboardSettings) -> int:
+def _reaction_identity(emoji: str | discord.PartialEmoji | discord.Emoji) -> tuple[str | None, int | None]:
+    if isinstance(emoji, str):
+        return emoji, None
+    return emoji.name, emoji.id
+
+
+def _reaction_count(
+    message: discord.Message,
+    settings: StarboardSettings,
+    added: discord.PartialEmoji,
+) -> int:
+    added_name, added_id = added.name, added.id
     for reaction in message.reactions:
-        emoji = reaction.emoji
-        if isinstance(emoji, str):
-            matches = settings.matches(emoji, None)
+        name, emoji_id = _reaction_identity(reaction.emoji)
+        if settings.any_reactions:
+            matches = same_emoji(name, emoji_id, added_name, added_id)
+        elif isinstance(reaction.emoji, str):
+            matches = settings.matches(reaction.emoji, None)
         else:
-            matches = settings.matches(emoji.name, emoji.id)
+            matches = settings.matches(reaction.emoji.name, reaction.emoji.id)
         if matches:
             return reaction.count
     return 0
+
+
+def _display_emoji(settings: StarboardSettings, added: discord.PartialEmoji) -> str:
+    if not settings.any_reactions:
+        return settings.emoji
+    return str(added) or settings.emoji
 
 
 def _highlight(message: discord.Message, emoji: str, count: int) -> discord.Embed:

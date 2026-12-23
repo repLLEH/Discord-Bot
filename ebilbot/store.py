@@ -256,21 +256,24 @@ class StateStore:
         channel = raw.get("channel_id")
         emoji = raw.get("emoji")
         threshold = raw.get("threshold")
+        any_reactions = raw.get("any_reactions", False)
         if (
             (channel is not None and (type(channel) is not int or channel <= 0))
             or not isinstance(emoji, str)
             or not valid_emoji(emoji)
             or type(threshold) is not int
             or not 1 <= threshold <= MAX_THRESHOLD
+            or type(any_reactions) is not bool
         ):
             return StarboardSettings()
-        return StarboardSettings(channel, emoji, threshold)
+        return StarboardSettings(channel, emoji, threshold, any_reactions)
 
     def set_starboard_settings(self, guild_id: int, settings: StarboardSettings) -> None:
         self._edit(guild_id)["starboard"] = {
             "channel_id": settings.channel_id,
             "emoji": settings.emoji,
             "threshold": settings.threshold,
+            "any_reactions": settings.any_reactions,
         }
         self.save()
 

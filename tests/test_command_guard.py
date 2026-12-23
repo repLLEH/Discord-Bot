@@ -12,7 +12,7 @@ from ebilbot.bot import EbilBot
 from ebilbot.command_guard import is_guarded
 from ebilbot.config import Settings
 from ebilbot.domain.failures import command_failure_text
-from ebilbot.phrases import BAD_ARGS, WEATHER_ERROR
+from ebilbot.phrases import BAD_ARGS, UNKNOWN, WEATHER_ERROR
 from ebilbot.registry import Feature, FeatureRegistry
 from ebilbot.services import build_services
 from tests.conftest import make_settings
@@ -87,6 +87,36 @@ async def test_failed_reply_does_not_escape(harness: Any, caplog: Any) -> None:
     assert "Command привет failed: OSError" in caplog.text
     assert "Command привет failed to reply: OSError" in caplog.text
     assert harness.bot.settings.discord_token not in caplog.text
+
+
+async def test_unknown_command_replies_to_the_user_not_the_system_channel(harness: Any) -> None:
+    from tests.fakes import FakeChannel, FakeGuild
+
+    class NoticeChannel(FakeChannel):
+        def __init__(self, channel_id: int) -> None:
+            super().__init__(channel_id, "system")
+            self.sent: list[str] = []
+
+        async def send(self, content: str) -> None:
+            self.sent.append(content)
+
+    guild = FakeGuild(4)
+    origin = guild.add(FakeChannel(2, "general"))
+    system = guild.add(NoticeChannel(9))
+    harness.bot.services.store.set_system_channel(4, 9)
+    ctx = FakeCtx(guild, origin)
+    ctx.bot = harness.bot
+    ctx.command = None  # type: ignore[attr-defined]
+    await harness.bot.on_command_error(ctx, commands.CommandNotFound())
+    assert ctx.messages[0]["content"] == UNKNOWN.format(prefix="!")
+    assert system.sent == []
+
+    known = FakeCtx(guild, origin)
+    known.bot = harness.bot
+    known.command = harness.bot.get_command("время")  # type: ignore[attr-defined]
+    await harness.bot.on_command_error(known, commands.MissingPermissions(["administrator"]))
+    assert system.sent == ["❌ У вас нет прав администратора для выполнения этой команды."]
+    assert known.messages[0]["content"] == "Подробности в <#9>."
 
 
 async def test_command_error_handler_replies_without_raising(harness: Any, caplog: Any) -> None:
