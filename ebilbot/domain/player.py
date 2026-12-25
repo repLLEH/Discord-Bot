@@ -21,22 +21,6 @@ CONTROL_STATION = "ebil:player:station"
 CONTROL_PREVIOUS_STATION = "ebil:player:previous_station"
 CONTROL_NEXT_STATION = "ebil:player:next_station"
 
-PLAYER_CONTROLS = frozenset(
-    {
-        CONTROL_PAUSE,
-        CONTROL_RESUME,
-        CONTROL_SKIP,
-        CONTROL_STOP,
-        CONTROL_QUIETER,
-        CONTROL_LOUDER,
-        CONTROL_QUEUE,
-        CONTROL_SHUFFLE,
-        CONTROL_STATION,
-        CONTROL_PREVIOUS_STATION,
-        CONTROL_NEXT_STATION,
-    }
-)
-
 
 @dataclass(frozen=True)
 class PlayerButton:
@@ -59,7 +43,6 @@ class PlayerSnapshot:
     paused: bool
     playing: bool
     radio: bool
-    opus: bool = False
     uploader: str = ""
 
 
@@ -94,12 +77,6 @@ def step_volume(current: int, delta: int) -> int:
     return clamp_volume(current + delta)
 
 
-def volume_factor(percent: int) -> float:
-    """discord.py PCM volume uses 1.0 for the original loudness."""
-
-    return clamp_volume(percent) / 100.0
-
-
 def player_buttons(snapshot: PlayerSnapshot) -> tuple[PlayerButton, ...]:
     """Buttons for the current playback state."""
 
@@ -119,7 +96,7 @@ def player_buttons(snapshot: PlayerSnapshot) -> tuple[PlayerButton, ...]:
             pause,
             PlayerButton(CONTROL_NEXT_STATION, "Следующая", "secondary", 0, "⏭️"),
             stop,
-            *(() if snapshot.opus else volume),
+            *volume,
         )
     return (
         pause,
@@ -146,7 +123,7 @@ def render_player_panel(snapshot: PlayerSnapshot, *, notice: str | None = None) 
     lines = [
         status,
         "Выберите станцию в меню или переключайте кнопками." if snapshot.radio else f"В очереди: {snapshot.queued}.",
-        "Opus: громкость задаёт станция." if snapshot.opus else f"Громкость: {clamp_volume(snapshot.volume)}%.",
+        f"Громкость: {clamp_volume(snapshot.volume)}%.",
         "Кнопки доступны тем, кто в голосовом канале бота.",
     ]
     if notice:

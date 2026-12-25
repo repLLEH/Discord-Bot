@@ -6,17 +6,13 @@ import asyncio
 import logging
 import os
 import shutil
-import subprocess
-import sys
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from io import BufferedIOBase
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Protocol, cast
-
-import discord
+from typing import Any, Protocol
 
 from ebilbot.domain.media import (
     MediaRequest,
@@ -66,7 +62,6 @@ _PLAYLIST_EXTRACTORS = _ALLOWED_EXTRACTORS + (
 class ResolvedTrack:
     title: str
     stream_url: str
-    headers: dict[str, str]
     page_url: str
     uploader: str = ""
 
@@ -138,7 +133,7 @@ class YtDlpResolver:
         last_error: Exception | None = None
         youtube_error: Exception | None = None
         with writable_cookie_copy(self.cookies if cookies else None) as cookie_copy:
-            options = _ydl_options(cookie_copy, download=False)
+            options = _ydl_options(cookie_copy)
             with yt_dlp.YoutubeDL(options) as ydl:
                 for target in targets:
                     try:
@@ -175,11 +170,9 @@ class YtDlpResolver:
             stream_url = ""
         if is_yandex_music_url(page_url) and lavalink_identifier(page_url, stream_url) == page_url:
             return "Яндекс Музыка не отдала поток для этого трека."
-        headers = _safe_headers(entry.get("http_headers"))
         return ResolvedTrack(
             title=title,
             stream_url=stream_url,
-            headers=headers,
             page_url=page_url,
             uploader=_entry_uploader(entry),
         )
@@ -190,7 +183,7 @@ class YtDlpResolver:
         cookies = cookie_file_ready(self.cookies)
         try:
             with writable_cookie_copy(self.cookies if cookies else None) as cookie_copy:
-                options = _ydl_options(cookie_copy, download=False, playlist=True)
+                options = _ydl_options(cookie_copy, playlist=True)
                 with yt_dlp.YoutubeDL(options) as ydl:
                     info = ydl.extract_info(url, download=False)
         except Exception as exc:
@@ -210,13 +203,13 @@ class YtDlpResolver:
         return CollectedTracks(tuple(tracks), truncated)
 
 
-def _ydl_options(cookies: Path | None, *, download: bool, playlist: bool = False) -> dict[str, Any]:
+def _ydl_options(cookies: Path | None, *, playlist: bool = False) -> dict[str, Any]:
     options: dict[str, Any] = {
         "format": "bestaudio/best",
         "noplaylist": not playlist,
         "quiet": True,
         "no_warnings": True,
-        "skip_download": not download,
+        "skip_download": True,
         "socket_timeout": 15,
         "allowed_extractors": list(_PLAYLIST_EXTRACTORS if playlist else _ALLOWED_EXTRACTORS),
         "js_runtimes": _js_runtimes(),
@@ -272,110 +265,20 @@ def _runtime_path(name: str) -> str | None:
     return None
 
 
-def _js_runtimes() -> dict[str, dict[str, str]]:
-    found: dict[str, dict[str, str]] = {}
+@lru_cache(maxsize=1)
+def _js_runtime_paths() -> tuple[tuple[str, str], ...]:
+    found: list[tuple[str, str]] = []
     deno = _runtime_path("deno")
     if deno is not None:
-        found["deno"] = {"path": deno}
+        found.append(("deno", deno))
     node = _runtime_path("node")
     if node is not None:
-        found["node"] = {"path": node}
-    return found
+        found.append(("node", node))
+    return tuple(found)
 
 
-class PipedTrack(discord.AudioSource):
-    """Play a resolved page by piping yt-dlp into ffmpeg.
-
-    ffmpeg opening the CDN URL directly gets 403 from YouTube. yt-dlp already
-    holds the session that is allowed to download the format.
-    """
-
-    def __init__(self, page_url: str, cookies: Path | None) -> None:
-        if not playback_source_allowed(page_url):
-            raise RuntimeError("Resolved page is not on the media allowlist")
-        command = [
-            sys.executable,
-            "-u",
-            "-m",
-            "yt_dlp",
-            "-f",
-            "bestaudio/best",
-            "-o",
-            "-",
-            "--no-playlist",
-            "--quiet",
-            "--no-warnings",
-            "--no-progress",
-        ]
-        if cookies is not None and cookie_file_ready(cookies):
-            command.extend(["--cookies", str(cookies.resolve())])
-        deno = _runtime_path("deno")
-        node = _runtime_path("node")
-        if deno is not None:
-            command.extend(["--js-runtimes", f"deno:{deno}"])
-        elif node is not None:
-            command.extend(["--js-runtimes", f"node:{node}"])
-        command.extend(["--", page_url])
-        self._closed = False
-        self._stderr_text = ""
-        self._stderr = tempfile.TemporaryFile()
-        self._download = subprocess.Popen(
-            command,
-            stdout=subprocess.PIPE,
-            stderr=self._stderr,
-        )
-        if self._download.stdout is None:
-            self._download.kill()
-            self._stderr.close()
-            raise RuntimeError("yt-dlp did not open an audio pipe")
-        try:
-            self._inner = discord.FFmpegPCMAudio(
-                cast(BufferedIOBase, self._download.stdout),
-                pipe=True,
-                before_options="-probesize 32 -analyzeduration 0",
-            )
-        except Exception:
-            self._download.kill()
-            self._stderr.close()
-            raise
-
-    def failure_detail(self) -> str:
-        """yt-dlp stderr. Safe to call after cleanup has closed the temp file."""
-
-        self._capture_stderr()
-        return self._stderr_text
-
-    def read(self) -> bytes:
-        return self._inner.read()
-
-    def is_opus(self) -> bool:
-        return False
-
-    def cleanup(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        if self._download.poll() is None:
-            self._download.kill()
-        if self._download.stdout is not None:
-            self._download.stdout.close()
-        try:
-            self._inner.cleanup()
-        except Exception:
-            logger.warning("Media ffmpeg cleanup failed")
-        self._capture_stderr()
-        if not self._stderr.closed:
-            self._stderr.close()
-
-    def _capture_stderr(self) -> None:
-        if self._stderr.closed:
-            return
-        try:
-            self._stderr.seek(0)
-            raw = self._stderr.read()
-        except ValueError:
-            return
-        self._stderr_text = raw.decode("utf-8", "replace")
+def _js_runtimes() -> dict[str, dict[str, str]]:
+    return {name: {"path": path} for name, path in _js_runtime_paths()}
 
 
 def tracks_from_playlist_info(info: dict[str, Any]) -> tuple[list[QueuedTrack], int]:
@@ -391,18 +294,14 @@ def tracks_from_playlist_info(info: dict[str, Any]) -> tuple[list[QueuedTrack], 
         entries = list(raw_entries)
     found: list[QueuedTrack] = []
     seen: set[str] = set()
-    skipped = 0
     for item in entries:
         if not isinstance(item, dict):
-            skipped += 1
             continue
         page_url = _entry_page_url(item)
         if page_url is None or page_url in seen:
-            skipped += 1
             continue
         title = _entry_title(item, page_url)
         if title.casefold() in {"[deleted video]", "[private video]"}:
-            skipped += 1
             continue
         seen.add(page_url)
         found.append(QueuedTrack(title, page_url, _entry_uploader(item)))
@@ -477,16 +376,3 @@ def _duration(raw: object) -> float | None:
     if raw < 0:
         return None
     return float(raw)
-
-
-def _safe_headers(raw: object) -> dict[str, str]:
-    if not isinstance(raw, dict):
-        return {}
-    found: dict[str, str] = {}
-    for key, value in raw.items():
-        name = str(key)
-        text = str(value)
-        if not name or any(char in name or char in text for char in "\r\n"):
-            continue
-        found[name] = text
-    return found

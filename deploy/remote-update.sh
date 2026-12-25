@@ -37,10 +37,11 @@ valid_account() {
   [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_-]{0,31}$ ]]
 }
 
-render_unit() {
-  local user="$1"
-  local group="$2"
-  local dir="$3"
+render_unit_file() {
+  local template="$1"
+  local user="$2"
+  local group="$3"
+  local dir="$4"
   local line
   valid_account "$user" || die "Service user is not a safe account name"
   valid_account "$group" || die "Service group is not a safe account name"
@@ -49,22 +50,15 @@ render_unit() {
     line=${line//@APP_USER@/$user}
     line=${line//@APP_GROUP@/$group}
     printf '%s\n' "$line"
-  done < "$SCRIPT_DIR/ebilbot.service"
+  done < "$template"
+}
+
+render_unit() {
+  render_unit_file "$SCRIPT_DIR/ebilbot.service" "$1" "$2" "$3"
 }
 
 render_lavalink_unit() {
-  local user="$1"
-  local group="$2"
-  local dir="$3"
-  local line
-  valid_account "$user" || die "Service user is not a safe account name"
-  valid_account "$group" || die "Service group is not a safe account name"
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    line=${line//@APP_DIR@/$dir}
-    line=${line//@APP_USER@/$user}
-    line=${line//@APP_GROUP@/$group}
-    printf '%s\n' "$line"
-  done < "$SCRIPT_DIR/ebilbot-lavalink.service"
+  render_unit_file "$SCRIPT_DIR/ebilbot-lavalink.service" "$1" "$2" "$3"
 }
 
 require_home() {

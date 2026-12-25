@@ -40,15 +40,12 @@ class TrackQueue:
     def enqueue(self, tracks: Sequence[QueuedTrack]) -> tuple[int, int]:
         """Append tracks. Return ``(added, dropped)`` against the queue cap."""
 
-        added = 0
-        dropped = 0
-        for track in tracks:
-            if self.size() >= MAX_QUEUE_TRACKS:
-                dropped += 1
-                continue
-            self.upcoming.append(track)
-            added += 1
-        return added, dropped
+        room = MAX_QUEUE_TRACKS - self.size()
+        if room <= 0:
+            return 0, len(tracks)
+        accepted = list(tracks[:room])
+        self.upcoming.extend(accepted)
+        return len(accepted), len(tracks) - len(accepted)
 
     def size(self) -> int:
         return (0 if self.current is None else 1) + len(self.upcoming)

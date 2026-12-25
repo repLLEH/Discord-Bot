@@ -60,8 +60,6 @@ def load_failure_reason(payload: object, *, youtube: bool = False) -> str:
         return "Этот трек защищён DRM, его нельзя воспроизвести."
     if youtube and ("login" in lowered or "oauth" in lowered):
         return "YouTube отклонил воспроизведение. Проверьте плагин YouTube у Lavalink."
-    if message.strip():
-        return LOAD_FAILED
     return LOAD_FAILED
 
 
