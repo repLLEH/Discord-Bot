@@ -34,6 +34,10 @@ def test_jvm_flags_match_the_start_script() -> None:
     assert "equalizer: true" in config
     assert "nonAllocatingFrameBuffer: true" in config
     assert "youtube-plugin:1.18.2" in config
+    assert "remoteCipher:" in config
+    assert "https://cipher.kikkia.dev/" in config
+    assert "oauth:" not in config
+    assert "youtube-cookies" not in config
     gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
     assert "/lavalink/" in gitignore
     assert ".java/" in gitignore
