@@ -13,6 +13,7 @@ User=@APP_USER@
 Group=@APP_GROUP@
 WorkingDirectory=@APP_DIR@/lavalink
 EnvironmentFile=@APP_DIR@/.env
+Environment=PATH=@APP_DIR@/.java/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=@APP_DIR@/deploy/lavalink/start.sh
 Restart=on-failure
 RestartSec=10

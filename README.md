@@ -10,7 +10,7 @@
 - Токен приложения Discord и включённые intents **Message Content** и **Server Members** в [портале разработчика](https://discord.com/developers/applications). Второй нужен журналу: без него Discord не присылает вход, выход и смену ника или ролей
 - Для `!погода` — доступ по HTTPS к [Open-Meteo](https://open-meteo.com/). Ключ API не нужен
 - Для `!twitch` — `TWITCH_CLIENT_ID` и `TWITCH_CLIENT_SECRET` приложения на [dev.twitch.tv](https://dev.twitch.tv/console)
-- Для радио и `!play` — отдельный процесс Lavalink 4.3.0 и Java 17 или новее. Бот ходит к нему на `127.0.0.1:2333`. На VPS с 2 ГиБ RAM и 3 ГиБ swap куча JVM ограничена `-Xmx192m`, служба `ebilbot-lavalink` — `MemoryMax=384M`
+- Для радио и `!play` — отдельный процесс Lavalink 4.3.0 и Java 17 или новее. Бот ходит к нему на `127.0.0.1:2333`. На VPS выкладка ставит JRE 21 в каталог бота `.java/`, если Java 17+ ещё нет. Куча JVM ограничена `-Xmx192m`, служба `ebilbot-lavalink` — `MemoryMax=384M` (2 ГиБ RAM и 3 ГиБ swap)
 - Для ссылок и поиска YouTube: пакет `yt-dlp[default]` из `requirements.txt` (в нём скрипты `yt-dlp-ejs`), Deno 2.3 или новее в `PATH` процесса, исходящий HTTPS. На VPS Deno ставит выкладка в каталог бота `.deno/bin`. Домашний Deno служба не видит: у unit включены `ProtectHome` и свой `PATH`. С адреса датацентра YouTube часто отвечает «Sign in to confirm you’re not a bot». Тогда на сервер кладут Netscape-файл cookies экспортированной сессии браузера и путь в `YOUTUBE_COOKIES`. Файл не коммитят и не присылают в чат. Без cookies поиск по названию может уйти на SoundCloud. Само воспроизведение страницы делает Lavalink и плагин YouTube
 
 При приглашении выберите `bot` и `applications.commands` (для `/votemute`). Основные права: View Channels, Send Messages, Embed Links, Read Message History, Add Reactions, Connect, Speak. В ветках также нужно Send Messages in Threads.
@@ -48,7 +48,7 @@ cp .env.example .env
 | `LAVALINK_PASSWORD` | да для голоса | Пароль узла Lavalink. Пустое значение отключает воспроизведение |
 | `LOG_LEVEL` | нет | Уровень логов, по умолчанию `INFO` |
 
-В git не входят `.env`, каталог состояния `data/`, виртуальное окружение (`.venv/`, `venv/`), Deno в `.deno/`, каталог Lavalink `lavalink/` и файл `youtube-cookies.txt`. Остальной список — в `.gitignore`. Подписки Twitch, список каналов, очередь треков и настройки журнала, включая то, что меняет `!панель` (`!panel`, `!настройки`), сохраняются в `data/state.json` между перезапусками.
+В git не входят `.env`, каталог состояния `data/`, виртуальное окружение (`.venv/`, `venv/`), Deno в `.deno/`, Java в `.java/`, каталог Lavalink `lavalink/` и файл `youtube-cookies.txt`. Остальной список — в `.gitignore`. Подписки Twitch, список каналов, очередь треков и настройки журнала, включая то, что меняет `!панель` (`!panel`, `!настройки`), сохраняются в `data/state.json` между перезапусками.
 
 Пустой `DISCORD_TOKEN` останавливает процесс с кодом 1. Неизвестная `TIMEZONE` или нечисловой интервал дают код 2 и сообщение в лог, без частичного старта. Не логируйте токен, параметры запросов и заголовок `Authorization`.
 
@@ -60,6 +60,7 @@ cp .env.example .env
 mkdir -p lavalink/plugins lavalink/logs
 cp deploy/lavalink/application.yml lavalink/application.yml
 # один раз скачайте Lavalink.jar 4.3.0 в lavalink/
+# нужна Java 17+ в PATH или в .java/bin/java
 deploy/lavalink/start.sh
 python -m ebilbot
 ```

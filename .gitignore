@@ -10,6 +10,7 @@ build/
 .pytest_cache/
 data/
 .deno/
+.java/
 /lavalink/
 youtube-cookies.txt
 *.log

@@ -91,7 +91,8 @@ deploy() {
     --exclude 'data/' \
     --exclude '.venv/' \
     --exclude '.deno/' \
-    --exclude 'lavalink/' \
+    --exclude '.java/' \
+    --exclude '/lavalink/' \
     --exclude 'youtube-cookies.txt' \
     --exclude '.git/' \
     --exclude '__pycache__/' \

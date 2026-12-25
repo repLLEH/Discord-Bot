@@ -12,13 +12,13 @@
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y python3 python3-venv python3-pip openjdk-17-jre-headless sudo rsync openssh-server curl unzip
+sudo apt-get install -y python3 python3-venv python3-pip sudo rsync openssh-server curl tar unzip
 sudo useradd --create-home --shell /bin/bash ebilbot
 sudo mkdir -p /opt/ebilbot
 sudo chown ebilbot:ebilbot /opt/ebilbot
 ```
 
-Нужен Python 3.11 или новее и Java 17 или новее для Lavalink. YouTube для поиска `!play` ещё нужен Deno 2.3 или новее: выкладка ставит его в `/opt/ebilbot/.deno`, unit добавляет этот каталог в `PATH`. `curl` нужен установщику Deno и загрузке `Lavalink.jar`. `unzip` желателен; если его нет, архив Deno распаковывает `python3`. Если YouTube с адреса сервера отвечает проверкой «я не бот», положите Netscape cookies в `/opt/ebilbot/youtube-cookies.txt`, режим `600`, и путь в `YOUTUBE_COOKIES` внутри `.env`. Файл не копируется с машины разработчика и `rsync --delete` его не удаляет. Каталог `/opt/ebilbot/lavalink` тоже не копируется и не удаляется: там jar и плагины. На VPS с 2 ГиБ RAM и 3 ГиБ swap не поднимайте `-Xmx` выше `192m`. Вход по паролю для этой учётной записи лучше выключить (`PasswordAuthentication no` в sshd): workflow ходит только по ключу.
+Нужен Python 3.11 или новее и Java 17 или новее для Lavalink. Если Java 17+ ещё нет, выкладка скачивает JRE 21 в `/opt/ebilbot/.java` и `start.sh` берёт `$APP_DIR/.java/bin/java`. Системный пакет `openjdk-17-jre-headless` тоже подходит. YouTube для поиска `!play` ещё нужен Deno 2.3 или новее: выкладка ставит его в `/opt/ebilbot/.deno`, unit добавляет этот каталог в `PATH`. `curl` нужен установщику Deno, загрузке JRE и `Lavalink.jar`. `tar` распаковывает JRE. `unzip` желателен; если его нет, архив Deno распаковывает `python3`. Если YouTube с адреса сервера отвечает проверкой «я не бот», положите Netscape cookies в `/opt/ebilbot/youtube-cookies.txt`, режим `600`, и путь в `YOUTUBE_COOKIES` внутри `.env`. Файл не копируется с машины разработчика и `rsync --delete` его не удаляет. Каталог `/opt/ebilbot/lavalink` тоже не копируется и не удаляется: там jar и плагины. Шаблон `deploy/lavalink/application.yml` копируется вместе с кодом. На VPS с 2 ГиБ RAM и 3 ГиБ swap не поднимайте `-Xmx` выше `192m`. Вход по паролю для этой учётной записи лучше выключить (`PasswordAuthentication no` в sshd): workflow ходит только по ключу.
 
 Файл окружения создаётся на сервере, не в git и не в секретах Actions. Скопируйте `.env.example` из своего клона в `/opt/ebilbot/.env`, заполните его и оставьте режим `600`. Если примера на сервере ещё нет, первый прогон скопирует код, не найдёт `.env` и остановится до `systemctl`. После этого на сервере уже лежит `.env.example`:
 
@@ -84,9 +84,9 @@ Unit в репозитории — `deploy/ebilbot.service` и `deploy/ebilbot-l
 
 1. Job `Checks` на push ждёт успешные прогоны `CI`, `Python` и `Security` этого коммита. Падение или таймаут в 25 минут отменяет выкладку.
 2. На сервере сохраняются текущие `.env` и `data/`.
-3. `rsync` обновляет код. `.env`, `data/`, `.venv/`, `.deno/`, `lavalink/`, `youtube-cookies.txt` и `.git/` не копируются и флагом `--delete` не удаляются.
+3. `rsync` обновляет код. `.env`, `data/`, `.venv/`, `.deno/`, `.java/`, корневой `lavalink/`, `youtube-cookies.txt` и `.git/` не копируются и флагом `--delete` не удаляются. Каталог `deploy/lavalink/` копируется: там `application.yml` и `start.sh`.
 4. Если после копирования `.env` или `data/` отличаются от сохранённых, скрипт возвращает серверные копии и не перезапускает бота.
-5. Ставится virtualenv и `requirements.txt`, pip закреплён на `26.3.1`. Если Deno 2.3+ ещё нет в `.deno/bin`, скрипт ставит его туда: через установщик Deno при наличии `unzip`, иначе через zip и `python3`. Если `Lavalink.jar` ещё нет, скрипт скачивает релиз 4.3.0 в `lavalink/`.
+5. Ставится virtualenv и `requirements.txt`, pip закреплён на `26.3.1`. Если Deno 2.3+ ещё нет в `.deno/bin`, скрипт ставит его туда: через установщик Deno при наличии `unzip`, иначе через zip и `python3`. Если Java 17+ нет ни в `.java/bin`, ни в `PATH`, скрипт скачивает JRE 21 в `.java/`. Конфиг копируется из `deploy/lavalink/application.yml` в `lavalink/`. Если `Lavalink.jar` ещё нет, скрипт скачивает релиз 4.3.0 в `lavalink/`.
 6. Unit Lavalink и unit бота копируются в `/etc/systemd/system/`, службы включаются и перезапускаются. Job падает, если `systemctl is-active` не видит их активными.
 
 Журнал служб на сервере: `journalctl -u ebilbot.service -n 40 --no-pager` и `journalctl -u ebilbot-lavalink.service -n 40 --no-pager`. В лог Actions он не копируется.

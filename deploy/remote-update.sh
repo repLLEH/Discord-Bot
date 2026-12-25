@@ -3,7 +3,12 @@
 # rsync and apply after it. .env and data/ are restored if rsync changes them.
 set -euo pipefail
 
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+_script_source="${BASH_SOURCE[0]:-}"
+if [[ -n "$_script_source" ]]; then
+  SCRIPT_DIR=$(cd "$(dirname "$_script_source")" && pwd)
+else
+  SCRIPT_DIR="${APP_DIR:-/opt/ebilbot}/deploy"
+fi
 APP_DIR="${APP_DIR:-/opt/ebilbot}"
 BACKUP_DIR="${BACKUP_DIR:-${HOME:-}/.ebilbot-deploy-backup}"
 
@@ -252,12 +257,104 @@ PY
   chmod 600 "$APP_DIR/.env"
 }
 
+java_ready() {
+  local bin="$1"
+  local output major
+  [[ -n "$bin" ]] || return 1
+  if [[ "$bin" == /* ]]; then
+    [[ -x "$bin" ]] || return 1
+  else
+    command -v "$bin" >/dev/null 2>&1 || return 1
+  fi
+  output=$("$bin" -version 2>&1) || return 1
+  if [[ "$output" =~ version\ \"1\.([0-9]+) ]]; then
+    major="${BASH_REMATCH[1]}"
+  elif [[ "$output" =~ version\ \"([0-9]+) ]]; then
+    major="${BASH_REMATCH[1]}"
+  else
+    return 1
+  fi
+  (( major >= 17 ))
+}
+
+find_java() {
+  if java_ready "$APP_DIR/.java/bin/java"; then
+    printf '%s\n' "$APP_DIR/.java/bin/java"
+    return 0
+  fi
+  if command -v java >/dev/null 2>&1 && java_ready "$(command -v java)"; then
+    command -v java
+    return 0
+  fi
+  return 1
+}
+
+java_arch() {
+  case "$(uname -m)" in
+    x86_64|amd64) printf '%s\n' "x64" ;;
+    aarch64|arm64) printf '%s\n' "aarch64" ;;
+    *) return 1 ;;
+  esac
+}
+
+install_java() {
+  local dest="$APP_DIR/.java"
+  local bin="$dest/bin/java"
+  local arch url archive tmp extracted
+  if find_java >/dev/null; then
+    return 0
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    die "curl is not on PATH. Java 17 or newer cannot be downloaded."
+  fi
+  if ! command -v tar >/dev/null 2>&1; then
+    die "tar is not on PATH. Java 17 or newer cannot be unpacked."
+  fi
+  if ! arch=$(java_arch); then
+    die "Unsupported CPU for the Java runtime. Lavalink needs Java 17 or newer."
+  fi
+  url="https://api.adoptium.net/v3/binary/latest/21/ga/linux/${arch}/jre/hotspot/normal/eclipse"
+  archive=$(mktemp)
+  tmp=$(mktemp -d)
+  if ! curl -fsSL "$url" -o "$archive"; then
+    rm -rf "$archive" "$tmp"
+    die "Java 21 JRE download failed"
+  fi
+  if ! tar -xzf "$archive" -C "$tmp"; then
+    rm -rf "$archive" "$tmp"
+    die "Java 21 JRE extract failed"
+  fi
+  extracted=$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+  if [[ -z "$extracted" || ! -x "$extracted/bin/java" ]]; then
+    rm -rf "$archive" "$tmp"
+    die "Java 21 JRE archive did not contain bin/java"
+  fi
+  rm -rf "$dest"
+  mv "$extracted" "$dest"
+  rm -rf "$archive" "$tmp"
+  java_ready "$bin" || die "Java is missing or older than 17 after install"
+}
+
+lavalink_config() {
+  if [[ -f "$SCRIPT_DIR/lavalink/application.yml" ]]; then
+    printf '%s\n' "$SCRIPT_DIR/lavalink/application.yml"
+    return 0
+  fi
+  if [[ -f "$APP_DIR/deploy/lavalink/application.yml" ]]; then
+    printf '%s\n' "$APP_DIR/deploy/lavalink/application.yml"
+    return 0
+  fi
+  return 1
+}
+
 install_lavalink() {
   local dest="$APP_DIR/lavalink"
   local jar="$dest/Lavalink.jar"
   local version="4.3.0"
+  local config
   mkdir -p "$dest/plugins" "$dest/logs"
-  cp "$APP_DIR/deploy/lavalink/application.yml" "$dest/application.yml"
+  config=$(lavalink_config) || die "Lavalink application.yml is missing from deploy/lavalink"
+  cp "$config" "$dest/application.yml"
   if [[ -f "$jar" ]] && "$APP_DIR/.venv/bin/python" - "$jar" <<'PY'
 import sys
 from pathlib import Path
@@ -270,9 +367,7 @@ PY
   if ! command -v curl >/dev/null 2>&1; then
     die "curl is not on PATH. Lavalink.jar cannot be downloaded."
   fi
-  if ! command -v java >/dev/null 2>&1; then
-    die "java is not on PATH. Install a Java 17+ runtime for Lavalink."
-  fi
+  find_java >/dev/null || die "Java 17 or newer is required for Lavalink."
   if ! curl -fsSL "https://github.com/lavalink-devs/Lavalink/releases/download/${version}/Lavalink.jar" -o "$jar.part"; then
     rm -f "$jar.part"
     die "Lavalink.jar download failed"
@@ -320,13 +415,14 @@ apply() {
   render_unit "$user" "$group" "$APP_DIR" > "$APP_DIR/deploy/ebilbot.service.rendered"
   render_lavalink_unit "$user" "$group" "$APP_DIR" > "$APP_DIR/deploy/ebilbot-lavalink.service.rendered"
   ensure_lavalink_password
-  if ! command -v java >/dev/null 2>&1; then
-    echo "java is not on PATH. Lavalink needs Java 17 or newer." >&2
-  fi
   if [[ "${EBI_DEPLOY_SKIP_INSTALL:-}" != "1" ]]; then
     install_dependencies
     install_deno
+    install_java
     install_lavalink
+    if ! find_java >/dev/null; then
+      die "Java 17 or newer is required for Lavalink."
+    fi
   fi
   if ! deno_ready "$APP_DIR/.deno/bin/deno" && ! command -v deno >/dev/null 2>&1; then
     echo "Deno is not installed. YouTube links and search need Deno 2.3 or newer." >&2

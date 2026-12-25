@@ -360,12 +360,17 @@ def test_deploy_workflow_stays_off_pull_requests_and_bot_secrets() -> None:
     assert "--exclude '.env'" in push
     assert "--exclude 'data/'" in push
     assert "--exclude '.deno/'" in push
-    assert "--exclude 'lavalink/'" in push
+    assert "--exclude '.java/'" in push
+    assert "--exclude '/lavalink/'" in push
+    assert "--exclude 'lavalink/'" not in push
     assert "--exclude 'youtube-cookies.txt'" in push
     assert "--delete-excluded" not in push
     remote = REMOTE.read_text(encoding="utf-8")
     assert "python3 -m zipfile" in remote or "zipfile.ZipFile" in remote
     assert "deno-x86_64-unknown-linux-gnu.zip" in remote
+    assert "api.adoptium.net/v3/binary/latest/21/ga/linux/" in remote
+    assert "install_java" in remote
+    assert 'SCRIPT_DIR/lavalink/application.yml' in remote
 
 
 @pytest.mark.parametrize(

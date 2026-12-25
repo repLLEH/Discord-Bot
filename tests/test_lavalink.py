@@ -35,7 +35,10 @@ def test_jvm_flags_match_the_start_script() -> None:
     assert "youtube-plugin:1.18.2" in config
     gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
     assert "/lavalink/" in gitignore
+    assert ".java/" in gitignore
     assert (ROOT / "deploy" / "lavalink" / "start.sh").is_file()
+    assert "$ROOT/.java/bin/java" in script
+    assert "@APP_DIR@/.java/bin" in unit
 
 
 def test_load_failure_reason_hides_raw_details() -> None:
