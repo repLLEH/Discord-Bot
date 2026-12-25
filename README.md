@@ -11,7 +11,8 @@
 - Для `!погода` — доступ по HTTPS к [Open-Meteo](https://open-meteo.com/). Ключ API не нужен
 - Для `!twitch` — `TWITCH_CLIENT_ID` и `TWITCH_CLIENT_SECRET` приложения на [dev.twitch.tv](https://dev.twitch.tv/console)
 - Для радио и `!play` — отдельный процесс Lavalink 4.3.0 и Java 17 или новее. Бот ходит к нему на `127.0.0.1:2333`. На VPS выкладка ставит JRE 21 в каталог бота `.java/`, если Java 17+ ещё нет. Куча JVM ограничена `-Xmx384m`, служба `ebilbot-lavalink` — `MemoryMax=768M` (2 ГиБ RAM и 3 ГиБ swap). Если unit Lavalink поставить нельзя, процесс поднимает `deploy/lavalink/ensure-running.sh`, а cron проверяет его раз в минуту
-- Для ссылок и поиска YouTube: пакет `yt-dlp[default]` из `requirements.txt` (в нём скрипты `yt-dlp-ejs`), Deno 2.3 или новее в `PATH` процесса, исходящий HTTPS. На VPS Deno ставит выкладка в каталог бота `.deno/bin`. Домашний Deno служба не видит: у unit включены `ProtectHome` и свой `PATH`. С адреса датацентра YouTube часто отвечает «Sign in to confirm you’re not a bot». Тогда на сервер кладут Netscape-файл cookies экспортированной сессии браузера и путь в `YOUTUBE_COOKIES`. Файл не коммитят и не присылают в чат. Без cookies поиск по названию может уйти на SoundCloud. Само воспроизведение страницы делает Lavalink и плагин YouTube
+- Для ссылок и поиска YouTube: пакет `yt-dlp[default]` из `requirements.txt` (в нём скрипты `yt-dlp-ejs`), Deno 2.3 или новее в `PATH` процесса, исходящий HTTPS. На VPS Deno ставит выкладка в каталог бота `.deno/bin`. Домашний Deno служба не видит: у unit включены `ProtectHome` и свой `PATH`. С адреса датацентра YouTube часто отвечает «Sign in to confirm you’re not a bot»: поиск находит ролик, а открытие страницы без сессии отклоняется. Бот передаёт yt-dlp уже лежащий на сервере Netscape-файл cookies: путь из `YOUTUBE_COOKIES` или `youtube-cookies.txt` в каталоге бота, если переменная пуста. Если файла нет или процесс его не читает, `!play` пишет об этом в чат. Cookies не коммитят и не присылают в чат. Без cookies поиск по названию может уйти на SoundCloud. Само воспроизведение страницы YouTube делает Lavalink и плагин YouTube
+- Для ссылок Яндекс Музыки: пакет `yt-dlp-yandex-music` из `requirements.txt`. Страницу трека, альбома или плейлиста бот принимает с `music.yandex.ru` и соседних доменов `music.yandex.*`. Полная запись обычно требует сессию Яндекса в том же файле cookies на сервере. Поток после разбора страницы отдаёт Lavalink по HTTP. С части адресов API Яндекса отвечает 451, тогда бот пишет, что сервис недоступен с адреса сервера
 
 При приглашении выберите `bot` и `applications.commands` (для `/votemute`). Основные права: View Channels, Send Messages, Embed Links, Read Message History, Add Reactions, Connect, Speak. В ветках также нужно Send Messages in Threads.
 
@@ -42,7 +43,7 @@ cp .env.example .env
 | `CRYPTO_CACHE_SECONDS` | нет | Кэш котировок, по умолчанию `60` |
 | `RADIO_STABILIZE_SECONDS` | нет | Ожидание, пока поток заиграет, по умолчанию `4` |
 | `RADIO_STOP_SECONDS` | нет | Пауза после остановки потока, по умолчанию `2` |
-| `YOUTUBE_COOKIES` | нет | Путь к Netscape `cookies.txt` для поиска YouTube. Файл только на сервере, режим `600` |
+| `YOUTUBE_COOKIES` | нет | Путь к Netscape `cookies.txt` для поиска YouTube. Если пусто, бот берёт `youtube-cookies.txt` в каталоге запуска, когда файл есть. Файл только на сервере, режим `600` |
 | `LAVALINK_HOST` | нет | Адрес Lavalink, по умолчанию `127.0.0.1` |
 | `LAVALINK_PORT` | нет | Порт Lavalink, по умолчанию `2333` |
 | `LAVALINK_PASSWORD` | да для голоса | Пароль узла Lavalink. Пустое значение отключает воспроизведение |
@@ -112,7 +113,7 @@ mypy
 | `!крипта btc eth` | Выбранные символы через CoinPaprika |
 | `!poll 100` | Случайное целое от 1 до указанного числа (максимум 1000000) |
 | `!join`, `!leave` | Зайти в голосовой канал автора и выйти. `!leave` сохраняет очередь |
-| `!play <ссылка или название>` | Включить трек или добавить в очередь. Поддерживаются YouTube, SoundCloud, Bandcamp, Vimeo и Twitch, включая ссылки в угловых скобках. Плейлисты YouTube, сеты SoundCloud, альбомы Bandcamp и альбомы или showcase Vimeo добавляются в пределах 1000 треков на сервер, включая текущий. Поиск по названию — YouTube, при отказе — SoundCloud |
+| `!play <ссылка или название>` | Включить трек или добавить в очередь. Поддерживаются YouTube, SoundCloud, Bandcamp, Vimeo, Twitch и Яндекс Музыка, включая ссылки в угловых скобках. Плейлисты YouTube, сеты SoundCloud, альбомы Bandcamp, альбомы или showcase Vimeo, альбомы, плейлисты и страницы артистов Яндекс Музыки добавляются в пределах 1000 треков на сервер, включая текущий. Поиск по названию — YouTube, при отказе — SoundCloud |
 | `!очередь [страница]` | Текущий трек с автором и по 15 следующих на странице, например `!очередь 2` |
 | `!пропустить` | Пропустить текущий трек и включить следующий |
 | `!убрать <номер>` | Убрать трек из очереди. Номер берётся из `!очередь` |

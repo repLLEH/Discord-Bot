@@ -103,8 +103,13 @@ class Settings:
         )
 
 
+_DEFAULT_COOKIES = Path("youtube-cookies.txt")
+
+
 def _cookie_path() -> Path | None:
     raw = _optional("YOUTUBE_COOKIES")
-    if raw is None:
-        return None
-    return Path(raw)
+    if raw is not None:
+        return Path(raw).expanduser()
+    if _DEFAULT_COOKIES.is_file():
+        return _DEFAULT_COOKIES
+    return None

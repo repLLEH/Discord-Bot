@@ -11,11 +11,12 @@ from discord.ext.commands.view import StringView
 from ebilbot.domain.media import (
     allowlisted_page_url,
     is_playlist_url,
+    lavalink_identifier,
     lookup_failure_reason,
     parse_media_request,
     track_block_reason,
 )
-from ebilbot.integrations.media import PipedTrack, tracks_from_playlist_info
+from ebilbot.integrations.media import PipedTrack, YtDlpResolver, cookie_file_ready, tracks_from_playlist_info
 from ebilbot.features.settings_panel import SettingsPanel
 from tests.fakes import FakeChannel, FakeCtx, FakeGuild
 
@@ -30,6 +31,11 @@ def test_media_request_accepts_known_hosts_and_search_text() -> None:
     assert not isinstance(soundcloud, str)
     bandcamp = parse_media_request("https://artist.bandcamp.com/track/song")
     assert not isinstance(bandcamp, str)
+    yandex = parse_media_request("https://music.yandex.ru/album/13886032/track/71663565")
+    assert not isinstance(yandex, str)
+    assert yandex.url == "https://music.yandex.ru/album/13886032/track/71663565"
+    yandex_short = parse_media_request("https://music.yandex.com/track/71663565")
+    assert not isinstance(yandex_short, str)
     search = parse_media_request("кино группа крови")
     assert not isinstance(search, str)
     assert search.query == "кино группа крови"
@@ -50,6 +56,9 @@ def test_media_request_rejects_unknown_and_unsafe_urls() -> None:
     rejected = parse_media_request("https://open.spotify.com/track/abc")
     assert isinstance(rejected, str)
     assert "списка" in rejected
+    assert "Яндекс Музыку" in rejected
+    assert allowlisted_page_url("https://yandex.ru/video") is None
+    assert allowlisted_page_url("https://music.yandex.ru.example/track/1") is None
     local = parse_media_request("http://localhost/secret")
     assert isinstance(local, str)
 
@@ -61,8 +70,13 @@ def test_playlist_links_stay_on_the_allowlist() -> None:
     assert is_playlist_url("https://artist.bandcamp.com/album/demo")
     assert is_playlist_url("https://vimeo.com/album/123")
     assert is_playlist_url("https://vimeo.com/showcase/123")
+    assert is_playlist_url("https://music.yandex.ru/album/13886032")
+    assert is_playlist_url("https://music.yandex.ru/playlists/e1bb61b5-360d-e3c5-124c-ef58d981ca7d")
+    assert is_playlist_url("https://music.yandex.ru/users/yamusic-bestsongs/playlists/701626")
     assert not is_playlist_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
     assert not is_playlist_url("https://soundcloud.com/artist/track")
+    assert not is_playlist_url("https://music.yandex.ru/album/13886032/track/71663565")
+    assert not is_playlist_url("https://music.yandex.ru/track/71663565")
     parsed = parse_media_request("https://www.youtube.com/playlist?list=PLabc")
     assert not isinstance(parsed, str)
     rejected = parse_media_request("https://open.spotify.com/playlist/abc")
@@ -86,6 +100,10 @@ def test_playlist_extract_keeps_allowlisted_pages_and_caps_length() -> None:
         {"entries": [{"url": "https://soundcloud.com/artist/world-on-fire", "ie_key": "Soundcloud"}]}
     )
     assert untitled[0].title == "world on fire"
+    yandex, _ = tracks_from_playlist_info(
+        {"entries": [{"id": "71663565", "ie_key": "YandexMusicTrack", "title": "Track"}]}
+    )
+    assert yandex[0].page_url == "https://music.yandex.ru/track/71663565"
     assert tracks[0].page_url == "https://www.youtube.com/watch?v=aaaaaaaaaaa"
     assert truncated == 0
 
@@ -104,6 +122,8 @@ def test_davey_is_pinned_below_0_2() -> None:
     assert "davey>=0.2" not in requirements
     assert "yt-dlp[default]" in requirements
     assert "yt-dlp[default]" in pyproject
+    assert "yt-dlp-yandex-music" in requirements
+    assert "yt-dlp-yandex-music" in pyproject
 
 
 def test_drm_tracks_get_a_clear_reason() -> None:
@@ -152,13 +172,101 @@ def test_piped_track_detail_survives_cleanup(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_youtube_bot_check_names_cookies_and_deno() -> None:
-    reason = lookup_failure_reason(
+    missing = lookup_failure_reason(
         "ERROR: [youtube] abc: Sign in to confirm you’re not a bot.",
         youtube=True,
     )
-    assert "не бот" in reason
-    assert "YOUTUBE_COOKIES" in reason
-    assert "Deno" in reason
+    assert "не бот" in missing
+    assert "YOUTUBE_COOKIES" in missing
+    assert "youtube-cookies.txt" in missing
+    assert "чат" in missing
+    configured = lookup_failure_reason(
+        "ERROR: [youtube] abc: Sign in to confirm you’re not a bot.",
+        youtube=True,
+        cookies_configured=True,
+    )
+    assert "недоступен" in configured
+    ready = lookup_failure_reason(
+        "ERROR: [youtube] abc: Sign in to confirm you’re not a bot.",
+        youtube=True,
+        cookies_ready=True,
+        cookies_configured=True,
+    )
+    assert "уже подключён" in ready
+    assert "Deno" not in missing
+
+
+def test_yandex_playback_uses_resolved_stream() -> None:
+    page = "https://music.yandex.ru/album/1/track/2"
+    stream = "https://strm.yandex.net/get-mp3/abc"
+    assert lavalink_identifier(page, stream) == stream
+    assert lavalink_identifier("https://youtu.be/dQw4w9WgXcQ", stream) == "https://youtu.be/dQw4w9WgXcQ"
+    reason = lookup_failure_reason(
+        "ERROR: [yandexmusic:track] 2: Yandex Music: failed to download track metadata: HTTP Error 451",
+        youtube=False,
+    )
+    assert "недоступна" in reason
+
+
+def test_resolver_passes_readable_cookie_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cookie = tmp_path / "youtube-cookies.txt"
+    cookie.write_text("# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tFALSE\t0\tA\tB\n", encoding="utf-8")
+    seen: dict[str, object] = {}
+
+    class FakeYDL:
+        def __init__(self, options: dict[str, object]) -> None:
+            seen.update(options)
+
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def extract_info(self, target: str, download: bool = False) -> dict[str, object]:
+            del target, download
+            return {
+                "title": "Song",
+                "webpage_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                "url": "https://example.invalid/audio",
+                "duration": 12,
+            }
+
+    monkeypatch.setattr("yt_dlp.YoutubeDL", FakeYDL)
+    resolver = YtDlpResolver(cookie)
+    resolved = resolver._resolve_sync(parse_media_request("https://youtu.be/dQw4w9WgXcQ"))  # type: ignore[arg-type]
+    assert not isinstance(resolved, str)
+    assert seen.get("cookiefile") == str(cookie.resolve())
+    assert cookie_file_ready(cookie)
+    assert not cookie_file_ready(tmp_path / "missing.txt")
+
+
+def test_resolver_reports_missing_cookies_on_youtube_bot_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FakeYDL:
+        def __init__(self, options: dict[str, object]) -> None:
+            self.options = options
+
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def extract_info(self, target: str, download: bool = False) -> dict[str, object]:
+            del target, download
+            raise RuntimeError("ERROR: [youtube] abc: Sign in to confirm you’re not a bot. Use --cookies")
+
+    monkeypatch.setattr("yt_dlp.YoutubeDL", FakeYDL)
+    missing = YtDlpResolver(None)._resolve_sync(parse_media_request("https://youtu.be/dQw4w9WgXcQ"))  # type: ignore[arg-type]
+    assert isinstance(missing, str)
+    assert "нет файла cookies" in missing
+    absent = YtDlpResolver(tmp_path / "no-such-cookies.txt")._resolve_sync(
+        parse_media_request("https://youtu.be/dQw4w9WgXcQ")  # type: ignore[arg-type]
+    )
+    assert isinstance(absent, str)
+    assert "недоступен" in absent
 
 
 async def test_expired_panel_message_is_deleted(harness: Any) -> None:

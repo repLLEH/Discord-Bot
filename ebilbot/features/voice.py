@@ -12,7 +12,7 @@ from discord.ext import commands
 
 from ebilbot.command_guard import log_failure, reply_or_send, safe_edit, safe_reply
 from ebilbot.domain.lavalink import UNAVAILABLE
-from ebilbot.domain.media import MediaRequest, parse_media_request
+from ebilbot.domain.media import MediaRequest, lavalink_identifier, parse_media_request
 from ebilbot.domain.queue import ALONE_DISCONNECT_SECONDS, IDLE_DISCONNECT_SECONDS, QUEUE_PAGE_SIZE, QueuedTrack, TrackQueue
 from ebilbot.domain.radio import (
     DEBUG_STREAM_URL,
@@ -700,7 +700,7 @@ class VoiceFeature(Feature):
         try:
             if not self.services.audio.ready():
                 return UNAVAILABLE
-            loaded = await self.services.audio.load(track.page_url)
+            loaded = await self.services.audio.load(lavalink_identifier(track.page_url, track.stream_url))
             if isinstance(loaded, str):
                 return loaded
             await self.services.audio.play(voice, loaded, self.services.store.player_volume(guild_id))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,8 @@ import discord
 from ebilbot.domain.media import (
     MediaRequest,
     is_playlist_url,
+    is_yandex_music_url,
+    lavalink_identifier,
     lookup_failure_reason,
     playback_source_allowed,
     track_block_reason,
@@ -40,12 +43,20 @@ _ALLOWED_EXTRACTORS = (
     "vimeo",
     "twitch:clips",
     "twitch:vod",
+    "yandexmusic:track",
 )
 _PLAYLIST_EXTRACTORS = _ALLOWED_EXTRACTORS + (
     "youtube:tab",
     "youtube:playlist",
     "soundcloud:set",
     "vimeo:album",
+    "yandexmusic:album",
+    "yandexmusic:playlist",
+    "yandexmusic:artist:tracks",
+    "yandexmusic:artist:albums",
+    "yandexmusicv2:playlist",
+    "yandexmusicv2:liked",
+    "yandexmusicv2:artist",
 )
 
 
@@ -76,7 +87,14 @@ class YtDlpResolver:
     """yt-dlp lookup. Failures become a Russian reason, not an exception."""
 
     def __init__(self, cookies: Path | None = None) -> None:
-        self.cookies = cookies if cookies is not None and cookies.is_file() else None
+        self.cookies = cookies
+        ready = cookie_file_ready(cookies)
+        if ready:
+            logger.info("YouTube cookies file is ready")
+        elif cookies is not None:
+            logger.warning("YouTube cookies path is set but the file is missing or unreadable")
+        else:
+            logger.info("YouTube cookies are not configured")
 
     async def resolve(self, request: MediaRequest) -> ResolvedTrack | str:
         try:
@@ -113,7 +131,8 @@ class YtDlpResolver:
         import yt_dlp  # type: ignore[import-untyped]
 
         targets = [request.url] if request.url is not None else [f"ytsearch1:{request.query}", f"scsearch1:{request.query}"]
-        options = _ydl_options(self.cookies, download=False)
+        cookies = cookie_file_ready(self.cookies)
+        options = _ydl_options(self.cookies if cookies else None, download=False)
         info: object = None
         last_error: Exception | None = None
         youtube_error: Exception | None = None
@@ -132,7 +151,12 @@ class YtDlpResolver:
             chosen = youtube_error or last_error
             detail = "" if chosen is None else str(chosen)
             youtube = youtube_error is not None or (request.url is not None and "youtu" in request.url)
-            return lookup_failure_reason(detail, youtube=youtube)
+            return lookup_failure_reason(
+                detail,
+                youtube=youtube,
+                cookies_ready=cookies,
+                cookies_configured=self.cookies is not None,
+            )
         entry = _first_entry(info)
         if entry is None:
             return "По этому запросу ничего не нашлось."
@@ -146,6 +170,8 @@ class YtDlpResolver:
         stream_url = entry.get("url")
         if not isinstance(stream_url, str):
             stream_url = ""
+        if is_yandex_music_url(page_url) and lavalink_identifier(page_url, stream_url) == page_url:
+            return "Яндекс Музыка не отдала поток для этого трека."
         headers = _safe_headers(entry.get("http_headers"))
         return ResolvedTrack(
             title=title,
@@ -158,14 +184,20 @@ class YtDlpResolver:
     def _collect_playlist_sync(self, url: str) -> CollectedTracks | str:
         import yt_dlp
 
-        options = _ydl_options(self.cookies, download=False, playlist=True)
+        cookies = cookie_file_ready(self.cookies)
+        options = _ydl_options(self.cookies if cookies else None, download=False, playlist=True)
         try:
             with yt_dlp.YoutubeDL(options) as ydl:
                 info = ydl.extract_info(url, download=False)
         except Exception as exc:
             logger.warning("Playlist lookup failed: %s", type(exc).__name__)
             youtube = "youtu" in url
-            return lookup_failure_reason(str(exc), youtube=youtube)
+            return lookup_failure_reason(
+                str(exc),
+                youtube=youtube,
+                cookies_ready=cookies,
+                cookies_configured=self.cookies is not None,
+            )
         if not isinstance(info, dict):
             return "По этому запросу ничего не нашлось."
         tracks, truncated = tracks_from_playlist_info(info)
@@ -189,8 +221,19 @@ def _ydl_options(cookies: Path | None, *, download: bool, playlist: bool = False
         options["extract_flat"] = "in_playlist"
         options["playlistend"] = MAX_PLAYLIST_TRACKS + 1
     if cookies is not None:
-        options["cookiefile"] = str(cookies)
+        options["cookiefile"] = str(cookies.resolve())
     return options
+
+
+def cookie_file_ready(path: Path | None) -> bool:
+    """True when the configured Netscape cookies file can be read by this process."""
+
+    if path is None:
+        return False
+    try:
+        return path.is_file() and os.access(path, os.R_OK) and path.stat().st_size > 0
+    except OSError:
+        return False
 
 
 def _runtime_path(name: str) -> str | None:
@@ -238,8 +281,8 @@ class PipedTrack(discord.AudioSource):
             "--no-warnings",
             "--no-progress",
         ]
-        if cookies is not None and cookies.is_file():
-            command.extend(["--cookies", str(cookies)])
+        if cookies is not None and cookie_file_ready(cookies):
+            command.extend(["--cookies", str(cookies.resolve())])
         deno = _runtime_path("deno")
         node = _runtime_path("node")
         if deno is not None:
@@ -383,6 +426,10 @@ def _entry_page_url(entry: dict[str, Any]) -> str | None:
             return built
     if isinstance(video_id, str) and video_id.isdigit() and "vimeo" in extractor.casefold():
         built = f"https://vimeo.com/{video_id}"
+        if playback_source_allowed(built):
+            return built
+    if isinstance(video_id, str) and video_id.isdigit() and "yandexmusic" in extractor.casefold():
+        built = f"https://music.yandex.ru/track/{video_id}"
         if playback_source_allowed(built):
             return built
     return None
