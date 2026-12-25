@@ -35,7 +35,9 @@ lavalink:
       local: false
     filters:
       volume: true
-      equalizer: false
+      # Wavelink 3.5 always sends the default 15-band equalizer on play.
+      # Lavalink answers 400 if that filter is disabled, and the track never starts.
+      equalizer: true
       karaoke: false
       timescale: false
       tremolo: false

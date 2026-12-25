@@ -32,9 +32,27 @@ from ebilbot.domain.player import (
     CONTROL_STOP,
 )
 from ebilbot.domain.lavalink import JVM_XMX, SYSTEMD_MEMORY_MAX, jvm_flags
-from ebilbot.domain.radio import ROTATION, SELECTABLE, STATION_INDEX, adjacent_station, resolve_station
+from ebilbot.domain.radio import (
+    DEBUG_STREAM_URL,
+    OPUS_RECORD,
+    RECORD_STREAM_URL,
+    ROTATION,
+    SELECTABLE,
+    STATION_INDEX,
+    TEST_STATIONS,
+    adjacent_station,
+    resolve_station,
+)
 from ebilbot.store import StateStore
 from tests.fakes import FakeChannel, FakeCtx, FakeGuild, FakeVoice
+
+
+def test_radio_record_uses_the_reachable_stream() -> None:
+    assert "radiorecord.ru:8102" not in RECORD_STREAM_URL
+    assert STATION_INDEX["record"].url == RECORD_STREAM_URL
+    assert OPUS_RECORD.url == RECORD_STREAM_URL
+    assert DEBUG_STREAM_URL == RECORD_STREAM_URL
+    assert TEST_STATIONS[0].url == RECORD_STREAM_URL
 
 
 def test_cleanup_skips_panels_and_protected_channels() -> None:

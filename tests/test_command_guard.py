@@ -9,14 +9,14 @@ import pytest
 from discord.ext import commands
 
 from ebilbot.bot import EbilBot
-from ebilbot.command_guard import is_guarded
+from ebilbot.command_guard import is_guarded, reply_or_send, safe_edit
 from ebilbot.config import Settings
 from ebilbot.domain.failures import command_failure_text
 from ebilbot.phrases import BAD_ARGS, MISSING_ARGS, UNKNOWN, WEATHER_ERROR
 from ebilbot.registry import Feature, FeatureRegistry
 from ebilbot.services import build_services
 from tests.conftest import make_settings
-from tests.fakes import FakeCtx, FakeHttp
+from tests.fakes import FakeChannel, FakeCtx, FakeHttp
 
 
 def test_every_loaded_command_is_guarded(harness: Any) -> None:
@@ -207,3 +207,41 @@ async def test_panel_action_failure_replies(harness: Any, caplog: Any, monkeypat
     assert "Settings panel action guild=3 failed: RuntimeError" in caplog.text
     assert "panel broke" in interaction.response.messages[0]
     assert harness.bot.settings.discord_token not in caplog.text
+
+
+class _Gone(Exception):
+    code = 10008
+
+
+async def test_reply_falls_back_when_the_command_message_is_gone() -> None:
+    ctx = FakeCtx()
+
+    async def missing(content: Any = None, **kwargs: Any) -> None:
+        del content, kwargs
+        raise _Gone("Unknown Message")
+
+    ctx.reply = missing  # type: ignore[method-assign]
+    await reply_or_send(ctx, "готово")
+    assert ctx.messages[-1]["content"] == "готово"
+
+
+async def test_progress_edit_falls_back_when_the_status_message_is_gone() -> None:
+    channel = FakeChannel(2)
+
+    class Status:
+        def __init__(self) -> None:
+            self.channel = channel
+            self.sent: list[str] = []
+
+        async def edit(self, **kwargs: Any) -> None:
+            del kwargs
+            raise _Gone("Unknown Message")
+
+    async def send(content: Any = None, **kwargs: Any) -> None:
+        del kwargs
+        status.sent.append(str(content))
+
+    status = Status()
+    channel.send = send  # type: ignore[attr-defined]
+    await safe_edit(status, content="❌ Не удалось начать ни один трек из этого запроса.")
+    assert status.sent == ["❌ Не удалось начать ни один трек из этого запроса."]

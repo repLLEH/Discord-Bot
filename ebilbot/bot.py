@@ -44,6 +44,7 @@ class EbilBot(commands.Bot):
         self.settings = settings
         self.services: Services | None = None
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
+        self._held_cleanup: set[int] = set()
         self._lavalink_task: asyncio.Task[None] | None = None
 
     async def setup_hook(self) -> None:
@@ -193,8 +194,27 @@ class EbilBot(commands.Bot):
             is_administrator=_is_administrator(context),
         )
 
+    def hold_cleanup(self, message: Any) -> None:
+        """Keep a progress message until the command finishes editing it."""
+
+        message_id = getattr(message, "id", None)
+        if isinstance(message_id, int):
+            self._held_cleanup.add(message_id)
+
+    def release_cleanup(self, message: Any) -> None:
+        """Allow the usual bot-message timer after the command is done with it."""
+
+        message_id = getattr(message, "id", None)
+        if isinstance(message_id, int):
+            self._held_cleanup.discard(message_id)
+        if isinstance(message, discord.Message):
+            self._schedule_cleanup(message)
+
     def _schedule_cleanup(self, message: discord.Message) -> None:
         if self.services is None or message.guild is None:
+            return
+        message_id = getattr(message, "id", None)
+        if isinstance(message_id, int) and message_id in self._held_cleanup:
             return
         if message.content.startswith(SOCIAL_REPLY_PREFIX):
             return
@@ -214,6 +234,9 @@ class EbilBot(commands.Bot):
     async def _delete_later(self, message: discord.Message, seconds: int) -> None:
         try:
             await asyncio.sleep(seconds)
+            held_id = getattr(message, "id", None)
+            if isinstance(held_id, int) and held_id in self._held_cleanup:
+                return
             await message.delete()
         except (discord.HTTPException, discord.NotFound):
             logger.info("Could not delete bot message %s", message.id)

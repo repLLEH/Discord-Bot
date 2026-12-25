@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 from functools import wraps
 from typing import Any
 
+import discord
 from discord.ext import commands
 
 from ebilbot.domain.failures import command_failure_text
@@ -51,9 +52,53 @@ async def safe_reply(
     try:
         if redirect and await _send_system_notice(ctx, text):
             return
-        await ctx.reply(text)
+        await reply_or_send(ctx, text)
     except Exception as exc:
         logger.error("Command %s failed to reply: %s", label, type(exc).__name__)
+
+
+def unknown_message(exc: BaseException) -> bool:
+    """True when Discord says the referenced message is already gone."""
+
+    return isinstance(exc, discord.NotFound) or getattr(exc, "code", None) == 10008
+
+
+async def reply_or_send(ctx: Any, content: str | None = None, **kwargs: Any) -> Any:
+    """Reply to the command. If that message is gone, send a new channel message."""
+
+    try:
+        if content is None:
+            return await ctx.reply(**kwargs)
+        return await ctx.reply(content, **kwargs)
+    except Exception as exc:
+        if not unknown_message(exc):
+            raise
+        send = getattr(ctx, "send", None)
+        if not callable(send):
+            raise
+        if content is None:
+            return await send(**kwargs)
+        return await send(content, **kwargs)
+
+
+async def safe_edit(message: Any, **kwargs: Any) -> Any:
+    """Edit a progress message. If cleanup already removed it, send the text again."""
+
+    try:
+        return await message.edit(**kwargs)
+    except Exception as exc:
+        if not unknown_message(exc):
+            raise
+        send = getattr(getattr(message, "channel", None), "send", None)
+        if not callable(send):
+            send = getattr(message, "send", None)
+        if not callable(send):
+            raise
+        content = kwargs.get("content")
+        extra = {key: value for key, value in kwargs.items() if key != "content"}
+        if content is None:
+            return await send(**extra)
+        return await send(content, **extra)
 
 
 async def _send_system_notice(ctx: Any, text: str) -> bool:
@@ -80,9 +125,7 @@ async def _send_system_notice(ctx: Any, text: str) -> bool:
     except Exception as exc:
         logger.error("System channel %s failed to receive a notice: %s", channel_id, type(exc).__name__)
         return False
-    reply = getattr(ctx, "reply", None)
-    if callable(reply):
-        await reply(f"Подробности в <#{channel_id}>.")
+    await reply_or_send(ctx, f"Подробности в <#{channel_id}>.")
     return True
 
 

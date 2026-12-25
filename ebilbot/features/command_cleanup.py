@@ -23,6 +23,7 @@ class CommandCleanupFeature(Feature):
         super().__init__(bot, services)
         self.pending: set[tuple[int, int, int]] = set()
         self.command_ids: set[int] = set()
+        self.running: set[int] = set()
 
     async def cog_load(self) -> None:
         if self.services.settings.enable_background_tasks:
@@ -67,15 +68,32 @@ class CommandCleanupFeature(Feature):
         self._queue(message.guild.id, message.channel.id, message.id)
 
     @commands.Cog.listener()
+    async def on_command(self, ctx: commands.Context[Any]) -> None:
+        if ctx.guild is None or ctx.interaction is not None or ctx.message is None:
+            return
+        self.running.add(ctx.message.id)
+
+    @commands.Cog.listener()
     async def on_command_completion(self, ctx: commands.Context[Any]) -> None:
+        if ctx.message is not None:
+            self.running.discard(ctx.message.id)
         if ctx.guild is None or ctx.interaction is not None or ctx.author.bot or ctx.command is None:
             return
         self._queue(ctx.guild.id, ctx.channel.id, ctx.message.id)
+
+    @commands.Cog.listener()
+    async def on_command_error(self, ctx: commands.Context[Any], error: commands.CommandError) -> None:
+        del error
+        if ctx.message is not None:
+            self.running.discard(ctx.message.id)
 
     @tasks.loop(minutes=SWEEP_MINUTES)
     async def sweep(self) -> None:
         pending, self.pending = self.pending, set()
         for guild_id, channel_id, message_id in pending:
+            if message_id in self.running:
+                self.pending.add((guild_id, channel_id, message_id))
+                continue
             if not self._enabled(guild_id, channel_id):
                 continue
             guild = self.bot.get_guild(guild_id)
