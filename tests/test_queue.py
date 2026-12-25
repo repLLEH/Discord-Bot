@@ -65,7 +65,7 @@ class FakeMedia:
         url = request.url or ""
         for track in self.tracks:
             if track.page_url == url:
-                return ResolvedTrack(track.title, "", {}, track.page_url, track.uploader)
+                return ResolvedTrack(track.title, "", track.page_url, track.uploader)
         return "Не удалось получить аудио по этому запросу."
 
 

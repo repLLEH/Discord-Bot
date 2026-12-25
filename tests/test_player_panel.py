@@ -14,7 +14,6 @@ from ebilbot.domain.player import (
     player_buttons,
     render_player_panel,
     step_volume,
-    volume_factor,
 )
 from ebilbot.domain.queue import QueuedTrack
 from ebilbot.features.player_panel import snapshot_for
@@ -31,7 +30,6 @@ def test_volume_parse_clamp_and_step() -> None:
     assert step_volume(100, 10) == 100
     assert step_volume(0, -10) == 0
     assert step_volume(40, -10) == 30
-    assert volume_factor(40) == 0.4
 
 
 def test_player_panel_shows_track_volume_and_pause_button() -> None:

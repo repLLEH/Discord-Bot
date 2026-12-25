@@ -297,7 +297,6 @@ def snapshot_for(store: Any, voice_cog: VoiceFeature, guild: Any) -> PlayerSnaps
         paused=voice_paused(voice),
         playing=voice_playing(voice),
         radio=session.radio is not None,
-        opus=False,
         uploader=uploader,
     )
 
