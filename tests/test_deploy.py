@@ -188,8 +188,14 @@ def test_apply_keeps_state_and_renders_unit(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert (app / "data" / "state.json").read_text(encoding="utf-8") == '{"kept":true}\n'
     rendered = (app / "deploy" / "ebilbot.service.rendered").read_text(encoding="utf-8")
+    lavalink = (app / "deploy" / "ebilbot-lavalink.service.rendered").read_text(encoding="utf-8")
     assert f"WorkingDirectory={app}" in rendered
     assert "server-secret-value" not in rendered
+    assert "MemoryMax=384M" in lavalink
+    assert "-Xmx192m" in (ROOT / "deploy" / "lavalink" / "start.sh").read_text(encoding="utf-8")
+    env_text = (app / ".env").read_text(encoding="utf-8")
+    assert "LAVALINK_PASSWORD=" in env_text
+    assert "server-secret-value" not in env_text.split("LAVALINK_PASSWORD=", 1)[-1]
     assert oct((app / ".env").stat().st_mode & 0o777) == "0o600"
 
 
@@ -354,6 +360,7 @@ def test_deploy_workflow_stays_off_pull_requests_and_bot_secrets() -> None:
     assert "--exclude '.env'" in push
     assert "--exclude 'data/'" in push
     assert "--exclude '.deno/'" in push
+    assert "--exclude 'lavalink/'" in push
     assert "--exclude 'youtube-cookies.txt'" in push
     assert "--delete-excluded" not in push
     remote = REMOTE.read_text(encoding="utf-8")

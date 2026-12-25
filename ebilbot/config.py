@@ -61,6 +61,9 @@ class Settings:
     radio_stabilize_seconds: float = 4.0
     radio_stop_seconds: float = 2.0
     youtube_cookies: Path | None = None
+    lavalink_host: str = "127.0.0.1"
+    lavalink_port: int = 2333
+    lavalink_password: str = ""
     enable_background_tasks: bool = True
 
     def __repr__(self) -> str:
@@ -70,6 +73,8 @@ class Settings:
             f"timezone={self.timezone!r}, "
             f"data_path={str(self.data_path)!r}, "
             f"youtube_cookies={self.youtube_cookies is not None!r}, "
+            f"lavalink_host={self.lavalink_host!r}, "
+            f"lavalink_port={self.lavalink_port!r}, "
             "secrets=hidden)"
         )
 
@@ -92,6 +97,9 @@ class Settings:
             radio_stabilize_seconds=_float("RADIO_STABILIZE_SECONDS", 4.0, 0.0),
             radio_stop_seconds=_float("RADIO_STOP_SECONDS", 2.0, 0.0),
             youtube_cookies=_cookie_path(),
+            lavalink_host=_required_text("LAVALINK_HOST", "127.0.0.1"),
+            lavalink_port=_int("LAVALINK_PORT", 2333, 1),
+            lavalink_password=os.getenv("LAVALINK_PASSWORD", "").strip(),
         )
 
 

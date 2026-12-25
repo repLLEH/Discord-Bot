@@ -2,9 +2,8 @@
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
-import discord
 import pytest
 
 from ebilbot.domain.cleanup import should_cleanup_bot_message
@@ -32,7 +31,8 @@ from ebilbot.domain.player import (
     CONTROL_STATION,
     CONTROL_STOP,
 )
-from ebilbot.domain.radio import ROTATION, SELECTABLE, STABLE_FFMPEG, STATION_INDEX, adjacent_station, resolve_station
+from ebilbot.domain.lavalink import JVM_XMX, SYSTEMD_MEMORY_MAX, jvm_flags
+from ebilbot.domain.radio import ROTATION, SELECTABLE, STATION_INDEX, adjacent_station, resolve_station
 from ebilbot.store import StateStore
 from tests.fakes import FakeChannel, FakeCtx, FakeGuild, FakeVoice
 
@@ -81,11 +81,12 @@ def test_channel_settings_persist(tmp_path: Any) -> None:
     assert loaded.protected_message_channels(1) == {4, 6, 7}
 
 
-def test_radio_ffmpeg_does_not_override_pcm_layout() -> None:
-    options = f"{STABLE_FFMPEG['before_options']} {STABLE_FFMPEG['options']}"
-    assert "-bufsize" not in options
-    assert "pcm_s16le" not in options
-    assert "-rw_timeout" in options
+def test_lavalink_jvm_budget_stays_low() -> None:
+    flags = " ".join(jvm_flags())
+    assert f"-Xmx{JVM_XMX}" in flags
+    assert JVM_XMX == "192m"
+    assert SYSTEMD_MEMORY_MAX == "384M"
+    assert "-XX:+UseSerialGC" in flags
 
 
 def test_catalog_keys_full_names_and_wraparound() -> None:
@@ -177,11 +178,6 @@ def radio_ctx(harness: Any, monkeypatch: pytest.MonkeyPatch) -> FakeCtx:
     ctx.voice_client = voice
     monkeypatch.setattr(harness.bot, "get_guild", lambda guild_id: guild)
     monkeypatch.setattr(harness.bot.get_cog("VoiceFeature"), "_ensure_voice", AsyncMock(return_value=voice))
-
-    def source(url: str, options: dict[str, str], *, opus: bool) -> Any:
-        return Mock(spec=discord.FFmpegOpusAudio if opus else discord.AudioSource, is_opus=lambda: opus)
-
-    monkeypatch.setattr("ebilbot.features.voice._ffmpeg_source", source)
     return ctx
 
 
@@ -215,7 +211,7 @@ async def test_radio_panel_controls_and_access(harness: Any, radio_ctx: Any) -> 
     items = {item.custom_id: item for item in view.children}
     assert len(items[CONTROL_STATION].options) == len(SELECTABLE)
     assert [item.value for item in items[CONTROL_STATION].options if item.default] == ["sakura"]
-    assert voice.is_playing() and isinstance(voice.source, discord.PCMVolumeTransformer)
+    assert voice.is_playing() and voice.volume == 100
     outsider = _interaction(radio_ctx.guild, radio_ctx.channel, FakeChannel(11))
     await view.handle(outsider, CONTROL_NEXT_STATION)
     outsider.response.send_message.assert_awaited_once()
@@ -226,16 +222,16 @@ async def test_radio_panel_controls_and_access(harness: Any, radio_ctx: Any) -> 
     await view.handle(interaction, CONTROL_RESUME)
     assert voice.is_playing()
     await view.handle(interaction, CONTROL_QUIETER)
-    assert voice.source.volume == 0.9
+    assert voice.volume == 90
     await view.handle(interaction, CONTROL_NEXT_STATION)
-    assert cog.session_for(7).radio.key == "kday" and voice.source.volume == 0.9
+    assert cog.session_for(7).radio.key == "kday" and voice.volume == 90
     await view.handle(interaction, CONTROL_PREVIOUS_STATION)
     assert cog.session_for(7).radio.key == "sakura"
     await view.handle(interaction, CONTROL_STATION, "wefunk")
     assert cog.session_for(7).radio.key == "wefunk"
     assert "WEFUNK Radio" in interaction.edit_original_response.await_args.kwargs["embed"].description
     await view.handle(interaction, CONTROL_LOUDER)
-    assert voice.source.volume == 1
+    assert voice.volume == 100
     harness.bot.services.store.set_radio_channel(7, 999)
     await view.handle(interaction, CONTROL_STOP)
     assert voice.is_playing()
@@ -265,7 +261,7 @@ async def test_stop_during_radio_start_cancels_backups(harness: Any, radio_ctx: 
     cog = harness.bot.get_cog("VoiceFeature")
 
     async def stop_on_first(*args: Any, **kwargs: Any) -> bool:
-        cog.stop_current(7, radio_ctx.voice_client)
+        await cog.stop_current(7, radio_ctx.voice_client)
         return False
 
     cog._play_once = AsyncMock(side_effect=stop_on_first)
@@ -299,7 +295,7 @@ async def test_reopened_opus_panel_rejects_stale_controls(harness: Any, radio_ct
     cog = harness.bot.get_cog("VoiceFeature")
     await cog.radio_fix(radio_ctx)
     old = radio_ctx.messages[-1]["view"]
-    assert CONTROL_QUIETER not in {item.custom_id for item in old.children}
+    assert CONTROL_QUIETER in {item.custom_id for item in old.children}
     await harness.bot.get_command("плеер")(radio_ctx)
     new = radio_ctx.messages[-1]["view"]
     interaction = _interaction(radio_ctx.guild, radio_ctx.channel, radio_ctx.voice_client.channel)

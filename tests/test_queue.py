@@ -144,7 +144,7 @@ async def test_stop_during_lookup_cannot_restart_queue(harness: Any) -> None:
     media = FakeMedia([track])
 
     async def resolve(request: Any) -> Any:
-        cog.stop_current(7, voice)
+        await cog.stop_current(7, voice)
         return await media.resolve(request)
 
     harness.bot.services.media.resolve = resolve

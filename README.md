@@ -10,8 +10,8 @@
 - Токен приложения Discord и включённые intents **Message Content** и **Server Members** в [портале разработчика](https://discord.com/developers/applications). Второй нужен журналу: без него Discord не присылает вход, выход и смену ника или ролей
 - Для `!погода` — доступ по HTTPS к [Open-Meteo](https://open-meteo.com/). Ключ API не нужен
 - Для `!twitch` — `TWITCH_CLIENT_ID` и `TWITCH_CLIENT_SECRET` приложения на [dev.twitch.tv](https://dev.twitch.tv/console)
-- Для радио и `!play` — `ffmpeg` в `PATH`. Пакеты `PyNaCl` и `davey` ставятся вместе с зависимостями: без `davey` discord.py 2.7 не поднимает голос. Нужен `davey` 0.1.7 и строго ниже 0.2: с `davey` 0.2 discord.py 2.7.1 заходит в канал и молчит
-- Для ссылок и поиска YouTube: пакет `yt-dlp[default]` из `requirements.txt` (в нём скрипты `yt-dlp-ejs`), Deno 2.3 или новее в `PATH` процесса, исходящий HTTPS. На VPS Deno ставит выкладка в каталог бота `.deno/bin`. Домашний Deno служба не видит: у unit включены `ProtectHome` и свой `PATH`. С адреса датацентра YouTube часто отвечает «Sign in to confirm you’re not a bot». Тогда на сервер кладут Netscape-файл cookies экспортированной сессии браузера и путь в `YOUTUBE_COOKIES`. Файл не коммитят и не присылают в чат. Без cookies поиск по названию может уйти на SoundCloud, а прямая ссылка YouTube не заиграет
+- Для радио и `!play` — отдельный процесс Lavalink 4.3.0 и Java 17 или новее. Бот ходит к нему на `127.0.0.1:2333`. На VPS с 2 ГиБ RAM и 3 ГиБ swap куча JVM ограничена `-Xmx192m`, служба `ebilbot-lavalink` — `MemoryMax=384M`
+- Для ссылок и поиска YouTube: пакет `yt-dlp[default]` из `requirements.txt` (в нём скрипты `yt-dlp-ejs`), Deno 2.3 или новее в `PATH` процесса, исходящий HTTPS. На VPS Deno ставит выкладка в каталог бота `.deno/bin`. Домашний Deno служба не видит: у unit включены `ProtectHome` и свой `PATH`. С адреса датацентра YouTube часто отвечает «Sign in to confirm you’re not a bot». Тогда на сервер кладут Netscape-файл cookies экспортированной сессии браузера и путь в `YOUTUBE_COOKIES`. Файл не коммитят и не присылают в чат. Без cookies поиск по названию может уйти на SoundCloud. Само воспроизведение страницы делает Lavalink и плагин YouTube
 
 При приглашении выберите `bot` и `applications.commands` (для `/votemute`). Основные права: View Channels, Send Messages, Embed Links, Read Message History, Add Reactions, Connect, Speak. В ветках также нужно Send Messages in Threads.
 
@@ -41,35 +41,45 @@ cp .env.example .env
 | `TWITCH_POLL_MINUTES` | нет | Период опроса стримов, по умолчанию `2` |
 | `CRYPTO_CACHE_SECONDS` | нет | Кэш котировок, по умолчанию `60` |
 | `RADIO_STABILIZE_SECONDS` | нет | Ожидание, пока поток заиграет, по умолчанию `4` |
-| `RADIO_STOP_SECONDS` | нет | Пауза после остановки FFmpeg, по умолчанию `2` |
-| `YOUTUBE_COOKIES` | нет | Путь к Netscape `cookies.txt` для YouTube. Файл только на сервере, режим `600` |
+| `RADIO_STOP_SECONDS` | нет | Пауза после остановки потока, по умолчанию `2` |
+| `YOUTUBE_COOKIES` | нет | Путь к Netscape `cookies.txt` для поиска YouTube. Файл только на сервере, режим `600` |
+| `LAVALINK_HOST` | нет | Адрес Lavalink, по умолчанию `127.0.0.1` |
+| `LAVALINK_PORT` | нет | Порт Lavalink, по умолчанию `2333` |
+| `LAVALINK_PASSWORD` | да для голоса | Пароль узла Lavalink. Пустое значение отключает воспроизведение |
 | `LOG_LEVEL` | нет | Уровень логов, по умолчанию `INFO` |
 
-В git не входят `.env`, каталог состояния `data/`, виртуальное окружение (`.venv/`, `venv/`), Deno в `.deno/` и файл `youtube-cookies.txt`. Остальной список — в `.gitignore`. Подписки Twitch, список каналов, очередь треков и настройки журнала, включая то, что меняет `!панель` (`!panel`, `!настройки`), сохраняются в `data/state.json` между перезапусками.
+В git не входят `.env`, каталог состояния `data/`, виртуальное окружение (`.venv/`, `venv/`), Deno в `.deno/`, каталог Lavalink `lavalink/` и файл `youtube-cookies.txt`. Остальной список — в `.gitignore`. Подписки Twitch, список каналов, очередь треков и настройки журнала, включая то, что меняет `!панель` (`!panel`, `!настройки`), сохраняются в `data/state.json` между перезапусками.
 
 Пустой `DISCORD_TOKEN` останавливает процесс с кодом 1. Неизвестная `TIMEZONE` или нечисловой интервал дают код 2 и сообщение в лог, без частичного старта. Не логируйте токен, параметры запросов и заголовок `Authorization`.
 
 ## Запуск
 
+Сначала поднимите Lavalink, затем бота:
+
 ```bash
+mkdir -p lavalink/plugins lavalink/logs
+cp deploy/lavalink/application.yml lavalink/application.yml
+# один раз скачайте Lavalink.jar 4.3.0 в lavalink/
+deploy/lavalink/start.sh
 python -m ebilbot
 ```
 
 Команду запускают из каталога бота, после шагов выше. Скрипт `ebilbot` — тот же вход, он появляется после установки пакета.
 
-Остановка — обычный сигнал терминала: процесс закрывает HTTP-сессию и цикл Twitch.
+Остановка — обычный сигнал терминала: процесс закрывает HTTP-сессию, Lavalink-клиент и цикл Twitch.
 
-Процесс один. Unit лежит в `deploy/ebilbot.service`. В нём заглушки `@APP_USER@`, `@APP_GROUP@` и `@APP_DIR@`: `WorkingDirectory` — каталог бота, `ExecStart` — `python` из `.venv` с `-m ebilbot`, `EnvironmentFile` — файл `.env` вне git. Пользователь из `User=` должен иметь право записи в `data/`.
+Процессов два. Unit бота лежит в `deploy/ebilbot.service`, узел звука — в `deploy/ebilbot-lavalink.service`. В них заглушки `@APP_USER@`, `@APP_GROUP@` и `@APP_DIR@`: `WorkingDirectory` бота — каталог бота, `ExecStart` — `python` из `.venv` с `-m ebilbot`, `EnvironmentFile` — файл `.env` вне git. Пользователь из `User=` должен иметь право записи в `data/` и `lavalink/`.
 
 Логи процесса пишутся в stderr. Уровень задаёт `LOG_LEVEL` (по умолчанию `INFO`). Служба отправляет stdout и stderr в журнал. `PATH` службы включает `@APP_DIR@/.deno/bin`, чтобы процесс видел Deno.
 
 Ручная установка: сначала замените заглушки, затем:
 
 ```bash
+cp deploy/ebilbot-lavalink.service /etc/systemd/system/ebilbot-lavalink.service
 cp deploy/ebilbot.service /etc/systemd/system/ebilbot.service
 systemctl daemon-reload
-systemctl enable ebilbot
-systemctl start ebilbot
+systemctl enable ebilbot-lavalink ebilbot
+systemctl start ebilbot-lavalink ebilbot
 ```
 
 На VPS те же заглушки подставляет `.github/workflows/deploy.yml` и сам ставит unit в `/opt/ebilbot`. Подготовка сервера и секреты SSH — в [docs/deploy.md](docs/deploy.md).
@@ -115,8 +125,8 @@ mypy
 | `!радио` / `!radio` | Запустить основную станцию сервера с резервом или выбрать одну по названию: `!радио J-Pop Sakura` |
 | `!радио_выбор` / `!radio_select` | Показать каталог или включить станцию, например `!radio_select wefunk` |
 | `!панель радио` | Настроить основную станцию, резервные станции и канал голосовых команд. Администраторы |
-| `!radio_simple`, `!radio_fix` | DFM без перебора и Radio Record через Opus |
-| `!radio_debug`, `!radio_test` | Проверка настроек FFmpeg и тестовых потоков |
+| `!radio_simple`, `!radio_fix` | DFM без перебора и Radio Record |
+| `!radio_debug`, `!radio_test` | Проверка Lavalink и тестовых потоков |
 | `!twitch добавить <канал>` | Следить за стримом и писать в этот канал, когда он начнётся. Администраторы |
 | `!twitch сообщение <канал> <текст>` | Сменить текст уведомления. Администраторы |
 | `!twitch канал <канал> [#чат]` | Сменить чат уведомлений о стриме. Без `#чат` берётся текущий канал. Администраторы |
@@ -157,7 +167,9 @@ mypy
 
 ## Радио
 
-Зайдите в голосовой канал и напишите `!радио` или `!радио <станция>`. Бот откроет плеер с меню станций и кнопками «Предыдущая», «Следующая», «Пауза» / «Продолжить», «Стоп», «Тише» и «Громче». Переключение идёт по кругу по всему каталогу. Управлять эфиром может участник того же голосового канала. Повторно открыть панель можно через `!плеер`. У потоков Opus кнопок громкости нет.
+Зайдите в голосовой канал и напишите `!радио` или `!радио <станция>`. Бот откроет плеер с меню станций и кнопками «Предыдущая», «Следующая», «Пауза» / «Продолжить», «Стоп», «Тише» и «Громче». Переключение идёт по кругу по всему каталогу. Управлять эфиром может участник того же голосового канала. Повторно открыть панель можно через `!плеер`.
+
+Громкость радио меняется так же, как у треков: Lavalink применяет уровень 0–100 и к потоку станции. `!radio_fix` включает Radio Record.
 
 Подойдут и полные названия, и короткие команды:
 

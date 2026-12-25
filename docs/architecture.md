@@ -31,7 +31,7 @@ ebilbot/bot.py           intents, prefix, on_message, on_command_error
 | `ebilbot/registry.py` | Базовый класс `Feature` и `FeatureRegistry` |
 | `ebilbot/features/` | Команды. Один файл — одна область, не «ещё один god-file» |
 | `ebilbot/domain/` | Правила без сети и без Discord: кубик, прогноз, символы, каталог радио, белый список ссылок, очередь воспроизведения, громкость и кнопки плеера, разбор URL Twitch, фильтр журнала, кнопки панели настроек |
-| `ebilbot/integrations/` | Сетевые клиенты, включая поиск и разбор страницы для `!play` |
+| `ebilbot/integrations/` | Сетевые клиенты, включая поиск страницы для `!play` и клиент Lavalink |
 | `ebilbot/store.py` | JSON `data/state.json`: allowlist каналов, подписки Twitch, журнал и его исключения, зал славы и ID публикаций, системный канал, канал и станции радио, очистка, громкость плеера и очередь треков |
 | `ebilbot/cache.py` | TTL-кэш котировок в памяти |
 | `ebilbot/config.py` | `Settings`. Секреты не попадают в `repr` |

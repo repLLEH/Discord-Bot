@@ -91,6 +91,7 @@ deploy() {
     --exclude 'data/' \
     --exclude '.venv/' \
     --exclude '.deno/' \
+    --exclude 'lavalink/' \
     --exclude 'youtube-cookies.txt' \
     --exclude '.git/' \
     --exclude '__pycache__/' \
@@ -98,6 +99,7 @@ deploy() {
     --exclude '.pytest_cache/' \
     --exclude '*.log' \
     --exclude 'deploy/ebilbot.service.rendered' \
+    --exclude 'deploy/ebilbot-lavalink.service.rendered' \
     -e "${SSH[*]}" \
     "$ROOT/" "${VPS_USER}@${VPS_HOST}:${APP_DIR}/"
   remote "APP_DIR=${quoted_dir} bash --noprofile --norc ${quoted_dir}/deploy/remote-update.sh apply"

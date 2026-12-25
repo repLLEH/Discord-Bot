@@ -8,7 +8,7 @@ import pytest
 from ebilbot.bot import EbilBot
 from ebilbot.config import Settings
 from ebilbot.services import build_services
-from tests.fakes import FakeHttp
+from tests.fakes import FakeAudio, FakeHttp
 
 
 def make_settings(tmp_path: Path) -> Settings:
@@ -35,5 +35,6 @@ async def harness(tmp_path: Path) -> Harness:
     http = FakeHttp()
     bot = EbilBot(make_settings(tmp_path))
     bot.services = build_services(bot.settings, http)
+    bot.services.audio = FakeAudio()
     await bot.load_features()
     return Harness(bot, http)

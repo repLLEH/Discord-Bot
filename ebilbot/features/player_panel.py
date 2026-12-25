@@ -31,6 +31,7 @@ from ebilbot.domain.player import (
 )
 from ebilbot.domain.radio import OPUS_RECORD, SELECTABLE, STATION_INDEX, adjacent_station
 from ebilbot.features.voice import VoiceFeature, _render_queue
+from ebilbot.integrations.playback import voice_paused, voice_playing
 from ebilbot.registry import Feature, registry
 
 logger = logging.getLogger(__name__)
@@ -83,7 +84,7 @@ class PlayerPanelFeature(Feature):
         saved = (
             self.services.store.set_player_volume(ctx.guild.id, parsed)
             if voice_cog is None
-            else voice_cog.apply_volume(ctx.guild.id, parsed)
+            else await voice_cog.apply_volume(ctx.guild.id, parsed)
         )
         await ctx.reply(volume_reply(saved))
         if voice_cog is not None:
@@ -204,17 +205,17 @@ class PlayerPanel(discord.ui.View):
             await self._redraw(interaction, notice)
             return
         if custom_id == CONTROL_PAUSE:
-            notice = voice_cog.pause_current(voice)
+            notice = await voice_cog.pause_current(voice)
         elif custom_id == CONTROL_RESUME:
-            notice = voice_cog.resume_current(voice)
+            notice = await voice_cog.resume_current(voice)
         elif custom_id == CONTROL_STOP:
-            notice = voice_cog.stop_current(self.guild_id, voice)
+            notice = await voice_cog.stop_current(self.guild_id, voice)
         elif custom_id == CONTROL_SHUFFLE:
             notice = voice_cog.shuffle_current(self.guild_id)
         elif custom_id in {CONTROL_QUIETER, CONTROL_LOUDER}:
             volume = self.services.store.player_volume(self.guild_id)
             delta = VOLUME_STEP if custom_id == CONTROL_LOUDER else -VOLUME_STEP
-            saved = voice_cog.apply_volume(self.guild_id, step_volume(volume, delta))
+            saved = await voice_cog.apply_volume(self.guild_id, step_volume(volume, delta))
             notice = volume_reply(saved)
         else:
             notice = "Неизвестная кнопка плеера."
@@ -293,10 +294,10 @@ def snapshot_for(store: Any, voice_cog: VoiceFeature, guild: Any) -> PlayerSnaps
         title=title,
         queued=len(session.queue.upcoming),
         volume=store.player_volume(guild.id),
-        paused=bool(getattr(voice, "is_paused", lambda: False)()),
-        playing=bool(getattr(voice, "is_playing", lambda: False)()),
+        paused=voice_paused(voice),
+        playing=voice_playing(voice),
         radio=session.radio is not None,
-        opus=isinstance(getattr(voice, "source", None), discord.FFmpegOpusAudio),
+        opus=False,
         uploader=uploader,
     )
 

@@ -11,25 +11,33 @@ import discord
 from discord.ext import commands
 
 from ebilbot.command_guard import log_failure, safe_reply
-from ebilbot.domain.failures import public_failure_reason
-from ebilbot.domain.media import MediaRequest, lookup_failure_reason, parse_media_request
-from ebilbot.domain.player import volume_factor
+from ebilbot.domain.lavalink import UNAVAILABLE
+from ebilbot.domain.media import MediaRequest, parse_media_request
 from ebilbot.domain.queue import ALONE_DISCONNECT_SECONDS, IDLE_DISCONNECT_SECONDS, QUEUE_PAGE_SIZE, QueuedTrack, TrackQueue
 from ebilbot.domain.radio import (
     DEBUG_STREAM_URL,
-    DEBUG_VARIANTS,
     DEBUG_WAIT_SECONDS,
     DFM,
-    OPUS_FFMPEG,
     OPUS_RECORD,
     SELECTABLE,
-    STABLE_FFMPEG,
     TEST_STATIONS,
     TEST_WAIT_SECONDS,
     Station,
     resolve_station,
 )
-from ebilbot.integrations.media import CollectedTracks, PipedTrack, ResolvedTrack
+from ebilbot.integrations.media import CollectedTracks, ResolvedTrack
+from ebilbot.integrations.playback import (
+    voice_busy,
+    voice_connected,
+    voice_disconnect,
+    voice_move,
+    voice_pause,
+    voice_paused,
+    voice_playing,
+    voice_resume,
+    voice_set_volume,
+    voice_stop,
+)
 from ebilbot.registry import Feature, registry
 from ebilbot.services import Services
 
@@ -97,7 +105,7 @@ class VoiceFeature(Feature):
             await ctx.reply(blocked)
             return
         try:
-            await channel.connect(reconnect=True, self_deaf=True)
+            await self._connect_channel(channel)
         except discord.ClientException as exc:
             log_failure("Voice connect", exc)
             await safe_reply(ctx, f"❌ Ошибка подключения: {exc}", command_name="join")
@@ -132,7 +140,7 @@ class VoiceFeature(Feature):
         guild = member.guild
         voice = guild.voice_client
         session = self._sessions.get(guild.id)
-        if not _is_voice_client(voice) or not voice.is_connected():
+        if not _is_voice_client(voice) or not voice_connected(voice):
             if session is not None:
                 self._cancel_alone(session)
                 self._persist_queue(guild.id, session)
@@ -150,7 +158,7 @@ class VoiceFeature(Feature):
         except asyncio.CancelledError:
             return
         session.alone_task = None
-        if not voice.is_connected() or _has_listeners(voice):
+        if not voice_connected(voice) or _has_listeners(voice):
             return
         try:
             await self._disconnect_session(session, voice, guild_id)
@@ -173,7 +181,7 @@ class VoiceFeature(Feature):
         self._persist_queue(guild_id, session)
         if session.panel is not None:
             await session.panel.retire()
-        await voice.disconnect(force=False)
+        await voice_disconnect(voice)
 
     def _cancel_alone(self, session: GuildPlayback) -> None:
         task = session.alone_task
@@ -185,7 +193,7 @@ class VoiceFeature(Feature):
     @commands.guild_only()
     async def stop(self, ctx: commands.Context[Any]) -> None:
         assert ctx.guild is not None
-        await ctx.reply(self.stop_current(ctx.guild.id, ctx.voice_client))
+        await ctx.reply(await self.stop_current(ctx.guild.id, ctx.voice_client))
         await self.refresh_player_panel(ctx.guild.id)
 
     @commands.command(name="play", aliases=["играть", "музыка"], brief="включить трек или добавить его в очередь")
@@ -300,10 +308,10 @@ class VoiceFeature(Feature):
     @commands.guild_only()
     async def pause(self, ctx: commands.Context[Any]) -> None:
         voice = ctx.voice_client
-        if not _is_voice_client(voice) or not voice.is_playing():
+        if not _is_voice_client(voice) or not voice_playing(voice):
             await ctx.reply("❌ Сейчас ничего не играет.")
             return
-        voice.pause()
+        await voice_pause(voice)
         await ctx.reply("⏸️ Пауза.")
         await self.refresh_player_panel(0 if ctx.guild is None else ctx.guild.id)
 
@@ -311,10 +319,10 @@ class VoiceFeature(Feature):
     @commands.guild_only()
     async def resume(self, ctx: commands.Context[Any]) -> None:
         voice = ctx.voice_client
-        if not _is_voice_client(voice) or not voice.is_paused():
+        if not _is_voice_client(voice) or not voice_paused(voice):
             await ctx.reply("❌ Сейчас нет паузы.")
             return
-        voice.resume()
+        await voice_resume(voice)
         await ctx.reply("▶️ Продолжаю.")
         await self.refresh_player_panel(0 if ctx.guild is None else ctx.guild.id)
 
@@ -348,7 +356,7 @@ class VoiceFeature(Feature):
             return
         await self._start_radio(ctx, (station,))
 
-    @commands.command(name="radio_fix", aliases=["радио_фикс"], brief="включить Radio Record через Opus")
+    @commands.command(name="radio_fix", aliases=["радио_фикс"], brief="включить Radio Record")
     @commands.guild_only()
     async def radio_fix(self, ctx: commands.Context[Any]) -> None:
         await self._start_radio(ctx, (OPUS_RECORD,))
@@ -374,30 +382,25 @@ class VoiceFeature(Feature):
 
         await show_player_panel(ctx, self, status, notice=notice)
 
-    @commands.command(name="radio_debug", aliases=["радио_дебуг"], brief="перебрать настройки FFmpeg")
+    @commands.command(name="radio_debug", aliases=["радио_дебуг"], brief="проверить Lavalink и тестовый поток")
     @commands.guild_only()
     async def radio_debug(self, ctx: commands.Context[Any]) -> None:
         voice = await self._ensure_playback(ctx, OPUS_RECORD)
         if voice is None:
             return
         embed = discord.Embed(title="🔧 Диагностика радио", color=0x0099FF)
-        for name, options in DEBUG_VARIANTS:
-            await self._halt(voice)
-            await ctx.send(f"🔄 Тестирую: **{name}**")
-            try:
-                source = _with_volume(
-                    _ffmpeg_source(DEBUG_STREAM_URL, options, opus=False),
-                    self.services.store.player_volume(0 if ctx.guild is None else ctx.guild.id),
-                )
-                voice.play(source, after=_after(name))
-                await asyncio.sleep(DEBUG_WAIT_SECONDS)
-                if voice.is_playing():
-                    embed.add_field(name=f"✅ {name}", value="Воспроизводится успешно", inline=False)
-                    break
-                embed.add_field(name=f"❌ {name}", value="Не воспроизводится", inline=False)
-            except Exception as exc:
-                log_failure(f"Radio debug {name}", exc)
-                embed.add_field(name=f"❌ {name}", value=f"Ошибка: {str(exc)[:100]}", inline=False)
+        if self.services.audio.ready():
+            embed.add_field(name="✅ Lavalink", value="Аудиосервер доступен", inline=False)
+        else:
+            embed.add_field(name="❌ Lavalink", value=UNAVAILABLE, inline=False)
+        await self._halt(voice)
+        await ctx.send("🔄 Тестирую: **Lavalink**")
+        playing = await self._play_once(voice, DEBUG_STREAM_URL, {}, "Lavalink", opus=False)
+        await asyncio.sleep(DEBUG_WAIT_SECONDS)
+        if playing and voice_playing(voice):
+            embed.add_field(name="✅ Lavalink", value="Воспроизводится успешно", inline=False)
+        else:
+            embed.add_field(name="❌ Lavalink", value="Не воспроизводится", inline=False)
         await ctx.reply(embed=embed)
         if not _voice_busy(voice):
             session = self._session(ctx)
@@ -415,15 +418,11 @@ class VoiceFeature(Feature):
             self._session(ctx).radio = station
             await self._halt(voice)
             try:
-                source = _with_volume(
-                    _ffmpeg_source(station.url, OPUS_FFMPEG, opus=False),
-                    self.services.store.player_volume(0 if ctx.guild is None else ctx.guild.id),
-                )
-                voice.play(source, after=_after(station.name))
+                playing = await self._play_once(voice, station.url, {}, station.name, opus=False)
                 await asyncio.sleep(TEST_WAIT_SECONDS)
-                if voice.is_playing():
+                if playing and voice_playing(voice):
                     embed.add_field(name=f"✅ {station.name}", value=f"Работает\n`{station.url}`", inline=False)
-                    voice.stop()
+                    await voice_stop(voice)
                 else:
                     embed.add_field(name=f"❌ {station.name}", value=f"Не работает\n`{station.url}`", inline=False)
             except Exception as exc:
@@ -451,7 +450,7 @@ class VoiceFeature(Feature):
         voice = ctx.voice_client
         if voice is None:
             try:
-                voice = await channel.connect(reconnect=True, self_deaf=True)
+                voice = await self._connect_channel(channel)
             except discord.ClientException as exc:
                 log_failure("Voice connect", exc)
                 await safe_reply(ctx, f"❌ Ошибка подключения: {exc}", command_name="play")
@@ -460,8 +459,8 @@ class VoiceFeature(Feature):
             await ctx.reply("❌ Голосовое соединение ещё не готово. Повторите команду.")
             return None
         if voice.channel is not channel:
-            await voice.move_to(channel)
-        if not voice.is_connected():
+            await voice_move(voice, channel)
+        if not voice_connected(voice):
             await ctx.reply("❌ Голосовое соединение ещё не готово. Повторите команду.")
             return None
         blocked = _voice_block_reason(ctx, channel)
@@ -484,9 +483,18 @@ class VoiceFeature(Feature):
         await self._halt(voice)
         return voice
 
+    async def _connect_channel(self, channel: discord.VoiceChannel | discord.StageChannel) -> Any:
+        if self.services.settings.enable_background_tasks:
+            import wavelink
+
+            player = await channel.connect(cls=wavelink.Player, reconnect=True, self_deaf=True)
+            player.autoplay = wavelink.AutoPlayMode.disabled
+            return player
+        return await channel.connect(reconnect=True, self_deaf=True)
+
     async def _halt(self, voice: Any) -> None:
-        if voice.is_playing() or voice.is_paused():
-            voice.stop()
+        if voice_busy(voice):
+            await voice_stop(voice)
             await asyncio.sleep(self.services.settings.radio_stop_seconds)
 
     async def tune_radio(
@@ -513,27 +521,19 @@ class VoiceFeature(Feature):
                 session.radio = station
                 if i and status is not None:
                     await status.edit(content=f"🔄 Пробую **{station.name}**...")
-                # Opus bypasses volume control. Don't silently unmute a quiet or muted server.
-                modes: tuple[bool, ...] = (False,)
-                if station == OPUS_RECORD:
-                    modes = (True, False)
-                elif self.services.store.player_volume(guild_id) == 100:
-                    modes = (False, True)
-                for opus in modes:
-                    await self._halt(voice)
-                    if generation != session.generation:
-                        return "Переключение отменено."
-                    options = OPUS_FFMPEG if opus else STABLE_FFMPEG
-                    playing = await self._play_once(voice, station.url, options, station.name, opus=opus)
-                    if generation != session.generation:
-                        return "Переключение отменено."
-                    if playing:
-                        return None
+                await self._halt(voice)
+                if generation != session.generation:
+                    return "Переключение отменено."
+                playing = await self._play_once(voice, station.url, {}, station.name, opus=False)
+                if generation != session.generation:
+                    return "Переключение отменено."
+                if playing:
+                    return None
             session.radio = None
             self._arm_idle_guild(guild_id, session, voice)
             if len(stations) == 1:
                 return f"❌ Не удалось подключиться к **{stations[0].name}**. Попробуйте другую станцию."
-            return "❌ Станции не заиграли. Проверьте доступ к потокам и наличие FFmpeg на сервере."
+            return "❌ Станции не заиграли. Проверьте Lavalink и доступ к потокам."
 
     async def _play_once(
         self,
@@ -544,24 +544,23 @@ class VoiceFeature(Feature):
         *,
         opus: bool,
     ) -> bool:
-        source: discord.AudioSource | None = None
+        del options, opus
         try:
-            source = _ffmpeg_source(url, options, opus=opus)
+            if not self.services.audio.ready():
+                return False
+            loaded = await self.services.audio.load(url)
+            if isinstance(loaded, str):
+                logger.warning("Radio load failed for %s", label)
+                return False
             guild = getattr(voice, "guild", None)
             guild_id = 0 if guild is None else int(getattr(guild, "id", 0) or 0)
-            voice.play(
-                _with_volume(source, self.services.store.player_volume(guild_id)),
-                after=self._radio_after(guild_id, self.session_for(guild_id).generation, label),
-            )
-            source = None  # The voice client owns cleanup after play() succeeds.
+            await self.services.audio.play(voice, loaded, self.services.store.player_volume(guild_id))
             await asyncio.sleep(self.services.settings.radio_stabilize_seconds)
-            return _voice_busy(voice) and bool(voice.is_connected())
+            return voice_busy(voice) and voice_connected(voice)
         except Exception as exc:
             log_failure(f"Playback {label}", exc)
-            if source is not None:
-                source.cleanup()
-            if voice.is_playing():
-                voice.stop()
+            if voice_playing(voice):
+                await voice_stop(voice)
             return False
 
     def _music_after(self, guild_id: int, generation: int, label: str) -> Any:
@@ -603,6 +602,23 @@ class VoiceFeature(Feature):
             session.radio = None
             self._arm_idle_guild(guild_id, session, voice)
         await self.refresh_player_panel(guild_id)
+
+    @commands.Cog.listener()
+    async def on_wavelink_track_end(self, payload: Any) -> None:
+        player = getattr(payload, "player", None)
+        guild = None if player is None else getattr(player, "guild", None)
+        if guild is None:
+            return
+        reason = str(getattr(payload, "reason", "") or "")
+        if reason not in {"finished", "loadFailed"}:
+            return
+        session = self._sessions.get(guild.id)
+        if session is None:
+            return
+        if session.radio:
+            await self._on_radio_end(guild.id, session.generation)
+            return
+        await self._on_music_end(guild.id, session.generation)
 
     async def _on_music_end(self, guild_id: int, generation: int) -> None:
         session = self._sessions.get(guild_id)
@@ -667,15 +683,15 @@ class VoiceFeature(Feature):
         await self._halt(voice)
         if session.generation != generation:
             return "Запуск отменён."
-        source: PipedTrack | None = None
         session.generation += 1
         generation = session.generation
         try:
-            source = PipedTrack(track.page_url, self.services.settings.youtube_cookies)
-            voice.play(
-                _with_volume(source, self.services.store.player_volume(guild_id)),
-                after=self._music_after(guild_id, generation, track.title),
-            )
+            if not self.services.audio.ready():
+                return UNAVAILABLE
+            loaded = await self.services.audio.load(track.page_url)
+            if isinstance(loaded, str):
+                return loaded
+            await self.services.audio.play(voice, loaded, self.services.store.player_volume(guild_id))
             if self.services.settings.radio_stabilize_seconds <= 0:
                 self._cancel_idle(session)
                 return None
@@ -686,26 +702,19 @@ class VoiceFeature(Feature):
                 waited += 0.5
                 if generation != session.generation:
                     return "Запуск отменён."
-                if voice.is_paused():
+                if voice_paused(voice):
                     break
-                if not voice.is_connected():
+                if not voice_connected(voice):
                     break
-                if not voice.is_playing() and waited >= self.services.settings.radio_stabilize_seconds:
+                if not voice_playing(voice) and waited >= self.services.settings.radio_stabilize_seconds:
                     break
-            if _voice_busy(voice) and voice.is_connected():
+            if voice_busy(voice) and voice_connected(voice):
                 self._cancel_idle(session)
                 return None
-            detail = source.failure_detail()
-            youtube = "youtu" in track.page_url
-            source.cleanup()
-            if detail.strip():
-                return lookup_failure_reason(detail, youtube=youtube)
-            return "Поток нашёлся, но воспроизведение не началось. Проверьте ffmpeg и журнал бота."
+            return "Поток нашёлся, но воспроизведение не началось. Проверьте Lavalink и журнал бота."
         except Exception as exc:
             log_failure("Media playback", exc)
-            if source is not None:
-                source.cleanup()
-            return f"Не удалось начать воспроизведение: {public_failure_reason(exc)}"
+            return f"Не удалось начать воспроизведение: {exc.__class__.__name__}"
 
     def _session(self, ctx: commands.Context[Any]) -> GuildPlayback:
         guild_id = 0 if ctx.guild is None else ctx.guild.id
@@ -765,29 +774,29 @@ class VoiceFeature(Feature):
             return started if started is not None else failure
         return await self._advance_locked(guild_id, voice, session)
 
-    def pause_current(self, voice: Any) -> str:
-        if not _is_voice_client(voice) or not voice.is_playing():
+    async def pause_current(self, voice: Any) -> str:
+        if not _is_voice_client(voice) or not voice_playing(voice):
             return "❌ Сейчас ничего не играет."
-        voice.pause()
+        await voice_pause(voice)
         return "⏸️ Пауза."
 
-    def resume_current(self, voice: Any) -> str:
-        if not _is_voice_client(voice) or not voice.is_paused():
+    async def resume_current(self, voice: Any) -> str:
+        if not _is_voice_client(voice) or not voice_paused(voice):
             return "❌ Сейчас нет паузы."
-        voice.resume()
+        await voice_resume(voice)
         return "▶️ Продолжаю."
 
-    def stop_current(self, guild_id: int, voice: Any) -> str:
+    async def stop_current(self, guild_id: int, voice: Any) -> str:
         session = self.session_for(guild_id)
-        playing = _voice_busy(voice)
+        playing = voice_busy(voice)
         if not playing and session.queue.is_idle() and not session.radio:
             return "❌ Ничего не воспроизводится"
         session.generation += 1
         session.queue.clear_all()
         session.radio = None
         self._persist_queue(guild_id, session)
-        if _is_voice_client(voice) and _voice_busy(voice):
-            voice.stop()
+        if _is_voice_client(voice) and voice_busy(voice):
+            await voice_stop(voice)
         self._arm_idle_guild(guild_id, session, voice)
         return "⏹️ Воспроизведение остановлено, очередь очищена"
 
@@ -801,8 +810,8 @@ class VoiceFeature(Feature):
             return "❌ Сейчас ничего не играет."
         skipped = session.queue.current.label() if session.queue.current is not None else "трек"
         session.generation += 1
-        if _is_voice_client(voice) and _voice_busy(voice):
-            voice.stop()
+        if _is_voice_client(voice) and voice_busy(voice):
+            await voice_stop(voice)
         if not _is_voice_client(voice):
             self._persist_queue(guild_id, session)
             return "❌ Я не подключен к голосовому каналу"
@@ -824,15 +833,14 @@ class VoiceFeature(Feature):
         self._persist_queue(guild_id, session)
         return f"🔀 Очередь перемешана, треков: {count}."
 
-    def apply_volume(self, guild_id: int, percent: int) -> int:
-        """Save volume and apply it to the current PCM source when one is playing."""
+    async def apply_volume(self, guild_id: int, percent: int) -> int:
+        """Save volume and apply it to the current Lavalink player."""
 
         saved = self.services.store.set_player_volume(guild_id, percent)
         guild = self.bot.get_guild(guild_id)
         voice = None if guild is None else guild.voice_client
-        source = getattr(voice, "source", None)
-        if isinstance(source, discord.PCMVolumeTransformer):
-            source.volume = volume_factor(saved)
+        if voice is not None:
+            await voice_set_volume(voice, saved)
         return saved
 
     async def refresh_player_panel(self, guild_id: int) -> None:
@@ -877,11 +885,11 @@ class VoiceFeature(Feature):
             return
         if _voice_busy(voice):
             return
-        if not _is_voice_client(voice) or not voice.is_connected():
+        if not _is_voice_client(voice) or not voice_connected(voice):
             return
         session.generation += 1
         try:
-            await voice.disconnect(force=False)
+            await voice_disconnect(voice)
         except Exception as exc:
             log_failure("Idle voice disconnect", exc)
             return
@@ -904,9 +912,9 @@ def _is_voice_client(voice: object) -> TypeGuard[discord.VoiceClient]:
         voice is not None
         and hasattr(voice, "play")
         and hasattr(voice, "stop")
-        and hasattr(voice, "is_playing")
-        and hasattr(voice, "is_connected")
         and hasattr(voice, "disconnect")
+        and (hasattr(voice, "is_playing") or hasattr(voice, "playing"))
+        and (hasattr(voice, "is_connected") or hasattr(voice, "connected"))
     )
 
 
@@ -916,15 +924,7 @@ def _has_listeners(voice: Any) -> bool:
 
 
 def _voice_busy(voice: Any) -> bool:
-    return bool(getattr(voice, "is_playing", lambda: False)() or getattr(voice, "is_paused", lambda: False)())
-
-
-def _with_volume(source: discord.AudioSource, percent: int) -> discord.AudioSource:
-    """PCM sources can change loudness. Opus radio stays at the stream level."""
-
-    if source.is_opus():
-        return source
-    return discord.PCMVolumeTransformer(source, volume=volume_factor(percent))
+    return voice_busy(voice)
 
 
 def _queued_reply(collected: CollectedTracks, added: int, dropped: int, queue: TrackQueue) -> str:
@@ -968,14 +968,6 @@ def _render_queue(session: GuildPlayback, page: int = 1) -> str:
     if page < pages:
         lines.append(f"Дальше: `!очередь {page + 1}`")
     return "\n".join(lines)
-
-
-def _ffmpeg_source(url: str, options: dict[str, str], *, opus: bool) -> discord.AudioSource:
-    before_options = options.get("before_options")
-    extra = options.get("options")
-    if opus:
-        return discord.FFmpegOpusAudio(url, before_options=before_options, options=extra)
-    return discord.FFmpegPCMAudio(url, before_options=before_options, options=extra)
 
 
 def _voice_block_reason(

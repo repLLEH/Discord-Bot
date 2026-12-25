@@ -47,6 +47,21 @@ render_unit() {
   done < "$SCRIPT_DIR/ebilbot.service"
 }
 
+render_lavalink_unit() {
+  local user="$1"
+  local group="$2"
+  local dir="$3"
+  local line
+  valid_account "$user" || die "Service user is not a safe account name"
+  valid_account "$group" || die "Service group is not a safe account name"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line=${line//@APP_DIR@/$dir}
+    line=${line//@APP_USER@/$user}
+    line=${line//@APP_GROUP@/$group}
+    printf '%s\n' "$line"
+  done < "$SCRIPT_DIR/ebilbot-lavalink.service"
+}
+
 require_home() {
   if [[ -z "${HOME:-}" || "$HOME" == "/" || "$HOME" != /* ]]; then
     die "HOME must be the deploy user's home directory"
@@ -206,13 +221,80 @@ install_deno() {
   fi
 }
 
+ensure_lavalink_password() {
+  if grep -Eq '^LAVALINK_PASSWORD=.+' "$APP_DIR/.env"; then
+    return 0
+  fi
+  local password
+  password=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
+  if grep -Eq '^LAVALINK_PASSWORD=' "$APP_DIR/.env"; then
+    python3 - "$APP_DIR/.env" "$password" <<'PY'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+password = sys.argv[2]
+lines = path.read_text(encoding="utf-8").splitlines()
+written = False
+out = []
+for line in lines:
+    if line.startswith("LAVALINK_PASSWORD="):
+        out.append(f"LAVALINK_PASSWORD={password}")
+        written = True
+    else:
+        out.append(line)
+if not written:
+    out.append(f"LAVALINK_PASSWORD={password}")
+path.write_text("\n".join(out) + "\n", encoding="utf-8")
+PY
+  else
+    printf '\nLAVALINK_PASSWORD=%s\n' "$password" >> "$APP_DIR/.env"
+  fi
+  chmod 600 "$APP_DIR/.env"
+}
+
+install_lavalink() {
+  local dest="$APP_DIR/lavalink"
+  local jar="$dest/Lavalink.jar"
+  local version="4.3.0"
+  mkdir -p "$dest/plugins" "$dest/logs"
+  cp "$APP_DIR/deploy/lavalink/application.yml" "$dest/application.yml"
+  if [[ -f "$jar" ]] && "$APP_DIR/.venv/bin/python" - "$jar" <<'PY'
+import sys
+from pathlib import Path
+print(Path(sys.argv[1]).stat().st_size)
+raise SystemExit(0 if Path(sys.argv[1]).stat().st_size > 1_000_000 else 1)
+PY
+  then
+    return 0
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    die "curl is not on PATH. Lavalink.jar cannot be downloaded."
+  fi
+  if ! command -v java >/dev/null 2>&1; then
+    die "java is not on PATH. Install a Java 17+ runtime for Lavalink."
+  fi
+  if ! curl -fsSL "https://github.com/lavalink-devs/Lavalink/releases/download/${version}/Lavalink.jar" -o "$jar.part"; then
+    rm -f "$jar.part"
+    die "Lavalink.jar download failed"
+  fi
+  mv "$jar.part" "$jar"
+}
+
 install_service() {
   local rendered="$APP_DIR/deploy/ebilbot.service.rendered"
+  local lavalink_rendered="$APP_DIR/deploy/ebilbot-lavalink.service.rendered"
   [[ -f "$rendered" ]] || die "Rendered unit is missing"
+  [[ -f "$lavalink_rendered" ]] || die "Rendered Lavalink unit is missing"
+  sudo -n /usr/bin/install -m 644 -o root -g root -T "$lavalink_rendered" /etc/systemd/system/ebilbot-lavalink.service
   sudo -n /usr/bin/install -m 644 -o root -g root -T "$rendered" /etc/systemd/system/ebilbot.service
   sudo -n /usr/bin/systemctl daemon-reload
+  sudo -n /usr/bin/systemctl enable --now ebilbot-lavalink.service
+  sudo -n /usr/bin/systemctl restart ebilbot-lavalink.service
   sudo -n /usr/bin/systemctl enable --now ebilbot.service
   sudo -n /usr/bin/systemctl restart ebilbot.service
+  if ! sudo -n /usr/bin/systemctl is-active --quiet ebilbot-lavalink.service; then
+    die "ebilbot-lavalink.service is not active. On the server: journalctl -u ebilbot-lavalink.service -n 40 --no-pager"
+  fi
   if ! sudo -n /usr/bin/systemctl is-active --quiet ebilbot.service; then
     die "ebilbot.service is not active. On the server: journalctl -u ebilbot.service -n 40 --no-pager"
   fi
@@ -236,12 +318,15 @@ apply() {
   user="${APP_USER:-$(id -un)}"
   group="${APP_GROUP:-$(id -gn)}"
   render_unit "$user" "$group" "$APP_DIR" > "$APP_DIR/deploy/ebilbot.service.rendered"
-  if ! command -v ffmpeg >/dev/null 2>&1; then
-    echo "ffmpeg is not on PATH. Voice and radio commands will fail until it is installed." >&2
+  render_lavalink_unit "$user" "$group" "$APP_DIR" > "$APP_DIR/deploy/ebilbot-lavalink.service.rendered"
+  ensure_lavalink_password
+  if ! command -v java >/dev/null 2>&1; then
+    echo "java is not on PATH. Lavalink needs Java 17 or newer." >&2
   fi
   if [[ "${EBI_DEPLOY_SKIP_INSTALL:-}" != "1" ]]; then
     install_dependencies
     install_deno
+    install_lavalink
   fi
   if ! deno_ready "$APP_DIR/.deno/bin/deno" && ! command -v deno >/dev/null 2>&1; then
     echo "Deno is not installed. YouTube links and search need Deno 2.3 or newer." >&2

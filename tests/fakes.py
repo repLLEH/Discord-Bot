@@ -7,6 +7,35 @@ from typing import Any
 from ebilbot.http_client import HttpResult
 
 
+class FakeAudio:
+    """In-process stand-in for Lavalink. Tests never open a Java node."""
+
+    def __init__(self) -> None:
+        self.loaded: list[str] = []
+        self.fail_next = False
+
+    def ready(self) -> bool:
+        return True
+
+    async def load(self, identifier: str) -> Any:
+        from ebilbot.integrations.lavalink import LoadedTrack
+
+        self.loaded.append(identifier)
+        if self.fail_next:
+            self.fail_next = False
+            return "Не удалось получить аудио по этому запросу."
+        return LoadedTrack(identifier, identifier, identifier)
+
+    async def play(self, voice: Any, loaded: Any, volume: int) -> None:
+        voice.play(loaded, volume=volume)
+        setter = getattr(voice, "set_volume", None)
+        if callable(setter):
+            setter(volume)
+
+    async def close(self) -> None:
+        return None
+
+
 class FakeHttp:
     def __init__(self) -> None:
         self.routes: dict[tuple[str, str], HttpResult] = {}
@@ -64,6 +93,7 @@ class FakeVoice:
         self.connected = True
         self.disconnected = False
         self.source: Any = None
+        self.volume = 100
 
     def is_playing(self) -> bool:
         return self._playing
@@ -74,17 +104,22 @@ class FakeVoice:
     def is_connected(self) -> bool:
         return self.connected and not self.disconnected
 
-    def play(self, source: Any, after: Any = None) -> None:
+    def play(self, source: Any, after: Any = None, volume: int | None = None) -> None:
         del after
         self.source = source
         self._playing = True
         self._paused = False
+        if volume is not None:
+            self.volume = volume
 
     def stop(self) -> None:
         self._playing = False
         self._paused = False
 
-    def pause(self) -> None:
+    def pause(self, value: bool | None = None) -> None:
+        if value is False:
+            self.resume()
+            return
         if self._playing:
             self._playing = False
             self._paused = True
@@ -93,6 +128,9 @@ class FakeVoice:
         if self._paused:
             self._paused = False
             self._playing = True
+
+    def set_volume(self, percent: int) -> None:
+        self.volume = percent
 
     async def disconnect(self, force: bool = False) -> None:
         del force

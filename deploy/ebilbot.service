@@ -1,7 +1,7 @@
 [Unit]
 Description=Ebilvil Discord bot
-After=network-online.target
-Wants=network-online.target
+After=network-online.target ebilbot-lavalink.service
+Wants=network-online.target ebilbot-lavalink.service
 StartLimitIntervalSec=300
 StartLimitBurst=5
 
@@ -30,6 +30,7 @@ ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=@APP_DIR@/data
 UMask=0077
+MemoryMax=256M
 
 [Install]
 WantedBy=multi-user.target

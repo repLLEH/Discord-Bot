@@ -18,11 +18,14 @@ def test_settings_repr_hides_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TWITCH_CLIENT_SECRET", "twitch-secret")
     monkeypatch.setenv("TIMEZONE", "Europe/Minsk")
     monkeypatch.setenv("YOUTUBE_COOKIES", "/opt/ebilbot/youtube-cookies.txt")
+    monkeypatch.setenv("LAVALINK_PASSWORD", "lavalink-secret")
     settings = Settings.from_env()
     text = repr(settings)
     assert "super-secret-token" not in text
     assert "twitch-secret" not in text
     assert "youtube-cookies.txt" not in text
+    assert "lavalink-secret" not in text
+    assert settings.lavalink_password == "lavalink-secret"
     assert settings.discord_token == "super-secret-token"
     assert settings.timezone == "Europe/Minsk"
     assert settings.youtube_cookies is not None

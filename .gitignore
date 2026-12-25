@@ -10,6 +10,7 @@ build/
 .pytest_cache/
 data/
 .deno/
+/lavalink/
 youtube-cookies.txt
 *.log
 .DS_Store

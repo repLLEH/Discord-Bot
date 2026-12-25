@@ -1,0 +1,34 @@
+[Unit]
+Description=Ebilvil Lavalink audio node
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+# Отдельный процесс Java. Заглушки @APP_USER@, @APP_GROUP@ и @APP_DIR@
+# подставляет выкладка. Слушает только 127.0.0.1:2333.
+Type=simple
+User=@APP_USER@
+Group=@APP_GROUP@
+WorkingDirectory=@APP_DIR@/lavalink
+EnvironmentFile=@APP_DIR@/.env
+ExecStart=@APP_DIR@/deploy/lavalink/start.sh
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=20
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=@APP_DIR@/lavalink
+UMask=0077
+# 2 ГиБ RAM и 3 ГиБ swap: куча JVM 192 МиБ, процесс не выше 384 МиБ.
+MemoryHigh=320M
+MemoryMax=384M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

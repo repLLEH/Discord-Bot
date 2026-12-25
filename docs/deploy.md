@@ -12,13 +12,13 @@
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y python3 python3-venv python3-pip ffmpeg sudo rsync openssh-server curl unzip
+sudo apt-get install -y python3 python3-venv python3-pip openjdk-17-jre-headless sudo rsync openssh-server curl unzip
 sudo useradd --create-home --shell /bin/bash ebilbot
 sudo mkdir -p /opt/ebilbot
 sudo chown ebilbot:ebilbot /opt/ebilbot
 ```
 
-Нужен Python 3.11 или новее. `ffmpeg` нужен радио и голосу. YouTube для `!play` ещё нужен Deno 2.3 или новее: выкладка ставит его в `/opt/ebilbot/.deno`, unit добавляет этот каталог в `PATH`. `curl` нужен установщику Deno. `unzip` желателен; если его нет, архив Deno распаковывает `python3`. Если YouTube с адреса сервера отвечает проверкой «я не бот», положите Netscape cookies в `/opt/ebilbot/youtube-cookies.txt`, режим `600`, и путь в `YOUTUBE_COOKIES` внутри `.env`. Файл не копируется с машины разработчика и `rsync --delete` его не удаляет. Вход по паролю для этой учётной записи лучше выключить (`PasswordAuthentication no` в sshd): workflow ходит только по ключу.
+Нужен Python 3.11 или новее и Java 17 или новее для Lavalink. YouTube для поиска `!play` ещё нужен Deno 2.3 или новее: выкладка ставит его в `/opt/ebilbot/.deno`, unit добавляет этот каталог в `PATH`. `curl` нужен установщику Deno и загрузке `Lavalink.jar`. `unzip` желателен; если его нет, архив Deno распаковывает `python3`. Если YouTube с адреса сервера отвечает проверкой «я не бот», положите Netscape cookies в `/opt/ebilbot/youtube-cookies.txt`, режим `600`, и путь в `YOUTUBE_COOKIES` внутри `.env`. Файл не копируется с машины разработчика и `rsync --delete` его не удаляет. Каталог `/opt/ebilbot/lavalink` тоже не копируется и не удаляется: там jar и плагины. На VPS с 2 ГиБ RAM и 3 ГиБ swap не поднимайте `-Xmx` выше `192m`. Вход по паролю для этой учётной записи лучше выключить (`PasswordAuthentication no` в sshd): workflow ходит только по ключу.
 
 Файл окружения создаётся на сервере, не в git и не в секретах Actions. Скопируйте `.env.example` из своего клона в `/opt/ebilbot/.env`, заполните его и оставьте режим `600`. Если примера на сервере ещё нет, первый прогон скопирует код, не найдёт `.env` и остановится до `systemctl`. После этого на сервере уже лежит `.env.example`:
 
@@ -27,7 +27,7 @@ sudo -u ebilbot cp /opt/ebilbot/.env.example /opt/ebilbot/.env
 sudo chmod 600 /opt/ebilbot/.env
 ```
 
-`DISCORD_TOKEN` обязателен. `DATA_PATH` оставьте `data/state.json`: служба может писать только в `/opt/ebilbot/data`. `YOUTUBE_COOKIES` необязателен; если задан, путь должен быть читаем пользователю службы и не лежать только в домашнем каталоге. Повторите workflow Deploy, когда файл заполнен.
+`DISCORD_TOKEN` обязателен. `DATA_PATH` оставьте `data/state.json`: служба может писать только в `/opt/ebilbot/data`. `LAVALINK_PASSWORD` нужен голосу: если строки нет или она пустая, выкладка допишет случайный пароль и не печатает его. `YOUTUBE_COOKIES` необязателен; если задан, путь должен быть читаем пользователю службы и не лежать только в домашнем каталоге. Повторите workflow Deploy, когда файл заполнен.
 
 Отдельный ключ для Actions, на своей машине:
 
@@ -49,7 +49,11 @@ ssh-keyscan -p 22 -H 203.0.113.10
 
 ```
 ebilbot ALL=(root) NOPASSWD: /usr/bin/install -m 644 -o root -g root -T /opt/ebilbot/deploy/ebilbot.service.rendered /etc/systemd/system/ebilbot.service
+ebilbot ALL=(root) NOPASSWD: /usr/bin/install -m 644 -o root -g root -T /opt/ebilbot/deploy/ebilbot-lavalink.service.rendered /etc/systemd/system/ebilbot-lavalink.service
 ebilbot ALL=(root) NOPASSWD: /usr/bin/systemctl daemon-reload
+ebilbot ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now ebilbot-lavalink.service
+ebilbot ALL=(root) NOPASSWD: /usr/bin/systemctl restart ebilbot-lavalink.service
+ebilbot ALL=(root) NOPASSWD: /usr/bin/systemctl is-active --quiet ebilbot-lavalink.service
 ebilbot ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now ebilbot.service
 ebilbot ALL=(root) NOPASSWD: /usr/bin/systemctl restart ebilbot.service
 ebilbot ALL=(root) NOPASSWD: /usr/bin/systemctl is-active --quiet ebilbot.service
@@ -57,7 +61,7 @@ ebilbot ALL=(root) NOPASSWD: /usr/bin/systemctl is-active --quiet ebilbot.servic
 
 Проверка синтаксиса: `sudo visudo -cf /etc/sudoers.d/ebilbot`. Если `VPS_APP_DIR` не `/opt/ebilbot`, в первой строке замените оба пути. Имя `ebilbot` в начале строк — это `VPS_USER`.
 
-Unit в репозитории — `deploy/ebilbot.service`. На сервер попадает уже с подставленными пользователем и каталогом. Для ручной установки те же заглушки заменяют сами, как в README. Процесс запускается как `VPS_USER`, не как root. `EnvironmentFile` указывает на `.env`. Stdout и stderr идут в журнал. После пяти неудачных стартов за пять минут systemd перестаёт перезапускать службу. Сброс лимита: `systemctl reset-failed ebilbot`.
+Unit в репозитории — `deploy/ebilbot.service` и `deploy/ebilbot-lavalink.service`. На сервер они попадают уже с подставленными пользователем и каталогом. Для ручной установки те же заглушки заменяют сами, как в README. Процессы запускаются как `VPS_USER`, не как root. `EnvironmentFile` указывает на `.env`. Stdout и stderr идут в журнал. После пяти неудачных стартов за пять минут systemd перестаёт перезапускать службу. Сброс лимита: `systemctl reset-failed ebilbot` и `systemctl reset-failed ebilbot-lavalink`.
 
 ## Секреты Actions
 
@@ -80,9 +84,9 @@ Unit в репозитории — `deploy/ebilbot.service`. На сервер �
 
 1. Job `Checks` на push ждёт успешные прогоны `CI`, `Python` и `Security` этого коммита. Падение или таймаут в 25 минут отменяет выкладку.
 2. На сервере сохраняются текущие `.env` и `data/`.
-3. `rsync` обновляет код. `.env`, `data/`, `.venv/`, `.deno/`, `youtube-cookies.txt` и `.git/` не копируются и флагом `--delete` не удаляются.
+3. `rsync` обновляет код. `.env`, `data/`, `.venv/`, `.deno/`, `lavalink/`, `youtube-cookies.txt` и `.git/` не копируются и флагом `--delete` не удаляются.
 4. Если после копирования `.env` или `data/` отличаются от сохранённых, скрипт возвращает серверные копии и не перезапускает бота.
-5. Ставится virtualenv и `requirements.txt`, pip закреплён на `26.3.1`. Если Deno 2.3+ ещё нет в `.deno/bin`, скрипт ставит его туда: через установщик Deno при наличии `unzip`, иначе через zip и `python3`.
-6. Unit копируется в `/etc/systemd/system/ebilbot.service`, служба включается и перезапускается. Job падает, если `systemctl is-active` не видит её активной.
+5. Ставится virtualenv и `requirements.txt`, pip закреплён на `26.3.1`. Если Deno 2.3+ ещё нет в `.deno/bin`, скрипт ставит его туда: через установщик Deno при наличии `unzip`, иначе через zip и `python3`. Если `Lavalink.jar` ещё нет, скрипт скачивает релиз 4.3.0 в `lavalink/`.
+6. Unit Lavalink и unit бота копируются в `/etc/systemd/system/`, службы включаются и перезапускаются. Job падает, если `systemctl is-active` не видит их активными.
 
-Журнал службы на сервере: `journalctl -u ebilbot.service -n 40 --no-pager`. В лог Actions он не копируется.
+Журнал служб на сервере: `journalctl -u ebilbot.service -n 40 --no-pager` и `journalctl -u ebilbot-lavalink.service -n 40 --no-pager`. В лог Actions он не копируется.

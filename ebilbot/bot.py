@@ -49,11 +49,27 @@ class EbilBot(commands.Bot):
         session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20), cookie_jar=aiohttp.DummyCookieJar())
         self.services = build_services(self.settings, AiohttpHttpClient(session))
         _warn_if_voice_crypto_is_incompatible()
+        await self._connect_lavalink()
         await self.load_features()
         try:
             await self.tree.sync()
         except discord.HTTPException as exc:
             logger.warning("Could not sync slash commands; check applications.commands scope: %s", exc.status)
+
+    async def _connect_lavalink(self) -> None:
+        if self.services is None or not self.settings.enable_background_tasks:
+            return
+        audio = self.services.audio
+        connect = getattr(audio, "connect", None)
+        if not callable(connect):
+            return
+        if not self.settings.lavalink_password:
+            logger.error("LAVALINK_PASSWORD is empty; voice playback will fail")
+            return
+        try:
+            await connect(self)
+        except Exception as exc:
+            logger.error("Could not connect to Lavalink: %s", type(exc).__name__)
 
     async def load_features(self) -> None:
         if self.services is None:
@@ -68,6 +84,7 @@ class EbilBot(commands.Bot):
             if self._cleanup_tasks:
                 await asyncio.gather(*self._cleanup_tasks, return_exceptions=True)
             if self.services is not None:
+                await self.services.audio.close()
                 await self.services.http.close()
         finally:
             await super().close()
