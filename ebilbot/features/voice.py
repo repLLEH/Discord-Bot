@@ -12,7 +12,13 @@ from discord.ext import commands
 
 from ebilbot.command_guard import log_failure, reply_or_send, safe_edit, safe_reply
 from ebilbot.domain.lavalink import UNAVAILABLE
-from ebilbot.domain.media import MediaRequest, lavalink_identifier, parse_media_request
+from ebilbot.domain.media import (
+    lavalink_identifier,
+    lavalink_opens_page,
+    parse_media_request,
+    track_block_reason,
+)
+from ebilbot.integrations.lavalink import LoadedTrack
 from ebilbot.domain.queue import ALONE_DISCONNECT_SECONDS, IDLE_DISCONNECT_SECONDS, QUEUE_PAGE_SIZE, QueuedTrack, TrackQueue
 from ebilbot.domain.radio import (
     DEBUG_STREAM_URL,
@@ -215,6 +221,13 @@ class VoiceFeature(Feature):
                 if not voice_busy(voice) and self._session(ctx).queue.is_idle():
                     self._arm_idle(ctx, self._session(ctx))
                 return
+            prepared = await self._prepare_collected(collected)
+            if isinstance(prepared, str):
+                await safe_edit(status, content=f"❌ {prepared}")
+                if not voice_busy(voice) and self._session(ctx).queue.is_idle():
+                    self._arm_idle(ctx, self._session(ctx))
+                return
+            collected = prepared
             session = self._session(ctx)
             session.announce_channel_id = ctx.channel.id
             async with session.lock:
@@ -616,27 +629,27 @@ class VoiceFeature(Feature):
         session: GuildPlayback,
     ) -> QueuedTrack | str | None:
         last_failure: str | None = None
-        while True:
-            nxt = session.queue.pop_next()
-            self._persist_queue(guild_id, session)
-            if nxt is None:
-                return last_failure
-            resolved = await self.services.media.resolve(MediaRequest(nxt.page_url, None))
-            if session.queue.current is not nxt:
-                return "Запуск отменён."
-            if isinstance(resolved, str):
-                logger.warning("Queued track lookup failed")
-                last_failure = resolved
-                continue
-            failure = await self._play_resolved(voice, resolved, guild_id, session)
-            if session.queue.current is not nxt:
-                return "Запуск отменён."
-            if failure is None:
-                session.queue.start(QueuedTrack(resolved.title, resolved.page_url, resolved.uploader or nxt.uploader))
-                self._persist_queue(guild_id, session)
-                return session.queue.current
-            last_failure = failure
-            logger.warning("Queued track did not start")
+        try:
+            while True:
+                nxt = session.queue.pop_next()
+                if nxt is None:
+                    return last_failure
+                resolved = await self._playback_track(nxt)
+                if session.queue.current is not nxt:
+                    return "Запуск отменён."
+                if isinstance(resolved, str):
+                    logger.warning("Queued track lookup failed")
+                    last_failure = resolved
+                    continue
+                started = await self._play_resolved(voice, resolved, guild_id, session)
+                if session.queue.current is not nxt:
+                    return "Запуск отменён."
+                if not isinstance(started, str):
+                    session.queue.start(_started_track(nxt, resolved, started))
+                    return session.queue.current
+                last_failure = started
+                logger.warning("Queued track did not start")
+        finally:
             self._persist_queue(guild_id, session)
 
     async def _play_resolved(
@@ -645,7 +658,7 @@ class VoiceFeature(Feature):
         track: ResolvedTrack,
         guild_id: int,
         session: GuildPlayback,
-    ) -> str | None:
+    ) -> LoadedTrack | str | None:
         generation = session.generation
         await self._halt(voice)
         if session.generation != generation:
@@ -656,12 +669,17 @@ class VoiceFeature(Feature):
             if not self.services.audio.ready():
                 return UNAVAILABLE
             loaded = await self.services.audio.load(lavalink_identifier(track.page_url, track.stream_url))
+            if session.generation != generation:
+                return "Запуск отменён."
             if isinstance(loaded, str):
                 return loaded
+            blocked = _loaded_block_reason(loaded)
+            if blocked is not None:
+                return blocked
             await self.services.audio.play(voice, loaded, self.services.store.player_volume(guild_id))
             if self.services.settings.radio_stabilize_seconds <= 0:
                 self._cancel_idle(session)
-                return None
+                return loaded
             limit = max(self.services.settings.radio_stabilize_seconds, 12.0)
             waited = 0.0
             while waited < limit:
@@ -677,7 +695,7 @@ class VoiceFeature(Feature):
                     break
             if voice_busy(voice) and voice_connected(voice):
                 self._cancel_idle(session)
-                return None
+                return loaded
             return "Поток нашёлся, но воспроизведение не началось. Проверьте Lavalink и журнал бота."
         except Exception as exc:
             log_failure("Media playback", exc)
@@ -730,26 +748,51 @@ class VoiceFeature(Feature):
     ) -> QueuedTrack | str | None:
         current = session.queue.current
         if current is not None and not voice_busy(voice):
-            resolved = await self.services.media.resolve(MediaRequest(current.page_url, None))
+            resolved = await self._playback_track(current)
             if session.queue.current is not current:
                 return "Запуск отменён."
             if isinstance(resolved, str):
                 session.queue.current = None
-                self._persist_queue(guild_id, session)
                 started = await self._advance_locked(guild_id, voice, session)
                 return started if started is not None else resolved
-            failure = await self._play_resolved(voice, resolved, guild_id, session)
+            played = await self._play_resolved(voice, resolved, guild_id, session)
             if session.queue.current is not current:
                 return "Запуск отменён."
-            if failure is None:
-                session.queue.start(QueuedTrack(resolved.title, resolved.page_url, resolved.uploader or current.uploader))
+            if not isinstance(played, str):
+                session.queue.start(_started_track(current, resolved, played))
                 self._persist_queue(guild_id, session)
                 return session.queue.current
             session.queue.current = None
-            self._persist_queue(guild_id, session)
             started = await self._advance_locked(guild_id, voice, session)
-            return started if started is not None else failure
+            return started if started is not None else played
         return await self._advance_locked(guild_id, voice, session)
+
+    async def _playback_track(self, track: QueuedTrack) -> ResolvedTrack | str:
+        """Play a saved page through Lavalink. Search already stored the URL."""
+
+        if lavalink_opens_page(track.page_url):
+            return ResolvedTrack(track.title, "", track.page_url, track.uploader)
+        return "Найденная страница не из разрешённого списка сервисов."
+
+    async def _prepare_collected(self, collected: CollectedTracks) -> CollectedTracks | str:
+        """Fill a direct-page title from Lavalink. Search and playlists already have titles."""
+
+        tracks = collected.tracks
+        if len(tracks) != 1:
+            return collected
+        track = tracks[0]
+        if track.title != track.page_url or not lavalink_opens_page(track.page_url):
+            return collected
+        if not self.services.audio.ready():
+            return collected
+        loaded = await self.services.audio.load(track.page_url)
+        if isinstance(loaded, str):
+            return collected
+        blocked = _loaded_block_reason(loaded)
+        if blocked is not None:
+            return blocked
+        labeled = QueuedTrack(_loaded_title(loaded, track), track.page_url, _loaded_uploader(loaded, track))
+        return CollectedTracks((labeled,), collected.truncated)
 
     async def pause_current(self, voice: Any) -> str:
         if not _is_voice_client(voice) or not voice_playing(voice):
@@ -941,6 +984,45 @@ def _render_queue(session: GuildPlayback, page: int = 1) -> str:
     if page < pages:
         lines.append(f"Дальше: `!очередь {page + 1}`")
     return "\n".join(lines)
+
+
+def _started_track(
+    queued: QueuedTrack,
+    resolved: ResolvedTrack,
+    loaded: LoadedTrack | str | None,
+) -> QueuedTrack:
+    title = resolved.title or queued.title
+    uploader = resolved.uploader or queued.uploader
+    if isinstance(loaded, LoadedTrack):
+        title = _loaded_title(loaded, QueuedTrack(title, queued.page_url, uploader))
+        uploader = _loaded_uploader(loaded, QueuedTrack(title, queued.page_url, uploader))
+    return QueuedTrack(title, queued.page_url, uploader)
+
+
+def _loaded_title(loaded: LoadedTrack, track: QueuedTrack) -> str:
+    title = loaded.title.strip()
+    if title and title not in {loaded.identifier, track.page_url}:
+        return title
+    if track.title and track.title != track.page_url:
+        return track.title
+    return title or track.title or "Без названия"
+
+
+def _loaded_uploader(loaded: LoadedTrack, track: QueuedTrack) -> str:
+    author = getattr(loaded.playable, "author", None)
+    if isinstance(author, str) and author.strip():
+        return author.strip()
+    return track.uploader
+
+
+def _loaded_block_reason(loaded: LoadedTrack) -> str | None:
+    playable = loaded.playable
+    live = bool(getattr(playable, "is_stream", False))
+    raw_length = getattr(playable, "length", None)
+    duration: float | None = None
+    if isinstance(raw_length, (int, float)) and not isinstance(raw_length, bool) and raw_length > 0:
+        duration = float(raw_length) / 1000.0
+    return track_block_reason(live=live, duration=duration)
 
 
 def _voice_block_reason(

@@ -9,7 +9,7 @@ from ebilbot.config import Settings
 from ebilbot.http_client import HttpClient
 from ebilbot.integrations.crypto import CryptoClient
 from ebilbot.integrations.lavalink import AudioEngine, LavalinkAudio, UnavailableAudio
-from ebilbot.integrations.media import MediaResolver, YtDlpResolver
+from ebilbot.integrations.media import LavalinkMediaResolver, MediaResolver
 from ebilbot.integrations.twitch import TwitchClient
 from ebilbot.integrations.weather import WeatherClient
 from ebilbot.store import StateStore
@@ -30,6 +30,7 @@ class Services:
 
 def build_services(settings: Settings, http: HttpClient) -> Services:
     cache = TtlCache()
+    audio = _audio_engine(settings)
     return Services(
         settings=settings,
         http=http,
@@ -38,8 +39,8 @@ def build_services(settings: Settings, http: HttpClient) -> Services:
         weather=WeatherClient(http, settings.timezone),
         crypto=CryptoClient(http, cache, quote_ttl=float(settings.crypto_cache_seconds)),
         twitch=TwitchClient(http, settings.twitch_client_id, settings.twitch_client_secret),
-        media=YtDlpResolver(settings.youtube_cookies),
-        audio=_audio_engine(settings),
+        audio=audio,
+        media=LavalinkMediaResolver(audio),
     )
 
 

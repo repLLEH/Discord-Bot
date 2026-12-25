@@ -17,14 +17,36 @@ class FakeAudio:
     def ready(self) -> bool:
         return True
 
-    async def load(self, identifier: str) -> Any:
-        from ebilbot.integrations.lavalink import LoadedTrack
-
+    async def lookup(self, identifier: str) -> Any:
         self.loaded.append(identifier)
         if self.fail_next:
             self.fail_next = False
             return "Не удалось получить аудио по этому запросу."
-        return LoadedTrack(identifier, identifier, identifier)
+        page = identifier
+        if identifier.startswith("ytsearch") or identifier.startswith("scsearch"):
+            page = "https://www.youtube.com/watch?v=searchresult1"
+        track = type(
+            "Track",
+            (),
+            {
+                "title": page,
+                "author": "",
+                "uri": page,
+                "length": 120000,
+                "is_stream": False,
+                "encoded": "abc",
+            },
+        )()
+        return [track]
+
+    async def load(self, identifier: str) -> Any:
+        from ebilbot.integrations.lavalink import LoadedTrack
+
+        found = await self.lookup(identifier)
+        if isinstance(found, str):
+            return found
+        picked = found[0]
+        return LoadedTrack(str(picked.title), identifier, picked)
 
     async def play(self, voice: Any, loaded: Any, volume: int) -> None:
         voice.play(loaded, volume=volume)

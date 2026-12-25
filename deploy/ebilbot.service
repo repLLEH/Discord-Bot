@@ -16,8 +16,7 @@ Group=@APP_GROUP@
 WorkingDirectory=@APP_DIR@
 # Файл .env вне git. Секреты в репозиторий не кладутся.
 EnvironmentFile=@APP_DIR@/.env
-# Deno для YouTube лежит в каталоге бота: ProtectHome прячет домашний каталог.
-Environment=PATH=@APP_DIR@/.deno/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=@APP_DIR@/.venv/bin/python -m ebilbot
 Restart=on-failure
 RestartSec=10

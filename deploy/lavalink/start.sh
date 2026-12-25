@@ -35,7 +35,12 @@ if [[ -z "${LAVALINK_PASSWORD:-}" ]]; then
   exit 1
 fi
 
+if [[ -z "${YANDEX_MUSIC_TOKEN:-}" ]]; then
+  YANDEX_MUSIC_TOKEN=$(read_env_value YANDEX_MUSIC_TOKEN "$ENV_FILE")
+fi
+
 export LAVALINK_SERVER_PASSWORD="$LAVALINK_PASSWORD"
+export YANDEX_MUSIC_TOKEN="${YANDEX_MUSIC_TOKEN:-}"
 mkdir -p "$WORKDIR/plugins" "$WORKDIR/logs"
 if [[ -f "$ROOT/deploy/lavalink/application.yml" ]]; then
   cp "$ROOT/deploy/lavalink/application.yml" "$WORKDIR/application.yml"

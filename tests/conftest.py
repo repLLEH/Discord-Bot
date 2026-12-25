@@ -7,6 +7,7 @@ import pytest
 
 from ebilbot.bot import EbilBot
 from ebilbot.config import Settings
+from ebilbot.integrations.media import LavalinkMediaResolver
 from ebilbot.services import build_services
 from tests.fakes import FakeAudio, FakeHttp
 
@@ -36,5 +37,6 @@ async def harness(tmp_path: Path) -> Harness:
     bot = EbilBot(make_settings(tmp_path))
     bot.services = build_services(bot.settings, http)
     bot.services.audio = FakeAudio()
+    bot.services.media = LavalinkMediaResolver(bot.services.audio)
     await bot.load_features()
     return Harness(bot, http)

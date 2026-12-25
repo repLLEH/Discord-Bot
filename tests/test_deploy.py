@@ -142,7 +142,8 @@ def test_render_fills_unit_placeholders() -> None:
     assert "ExecStart=/opt/ebilbot/.venv/bin/python -m ebilbot" in result.stdout
     assert "EnvironmentFile=/opt/ebilbot/.env" in result.stdout
     assert "ReadWritePaths=/opt/ebilbot/data" in result.stdout
-    assert "Environment=PATH=/opt/ebilbot/.deno/bin:" in result.stdout
+    assert "Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" in result.stdout
+    assert ".deno" not in result.stdout
     assert "StandardOutput=journal" in result.stdout
     assert "StartLimitIntervalSec=300" in result.stdout
     assert "@APP_" not in result.stdout
@@ -385,8 +386,8 @@ def test_deploy_workflow_stays_off_pull_requests_and_bot_secrets() -> None:
     assert "--exclude 'youtube-cookies.txt'" in push
     assert "--delete-excluded" not in push
     remote = REMOTE.read_text(encoding="utf-8")
-    assert "python3 -m zipfile" in remote or "zipfile.ZipFile" in remote
-    assert "deno-x86_64-unknown-linux-gnu.zip" in remote
+    assert "install_deno" not in remote
+    assert "deno-x86_64-unknown-linux-gnu.zip" not in remote
     assert "api.adoptium.net/v3/binary/latest/21/ga/linux/" in remote
     assert "install_java" in remote
     assert 'SCRIPT_DIR/lavalink/application.yml' in remote
