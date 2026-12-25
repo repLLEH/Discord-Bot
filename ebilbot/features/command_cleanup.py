@@ -8,11 +8,13 @@ from typing import Any
 import discord
 from discord.ext import commands, tasks
 
-from ebilbot.domain.cleanup import SWEEP_MINUTES
+from ebilbot.domain.cleanup import SWEEP_MINUTES, looks_like_command
 from ebilbot.registry import Feature, registry
 from ebilbot.services import Services
 
 logger = logging.getLogger(__name__)
+
+_REMEMBERED_LIMIT = 4000
 
 
 @registry.feature
@@ -20,6 +22,7 @@ class CommandCleanupFeature(Feature):
     def __init__(self, bot: commands.Bot, services: Services) -> None:
         super().__init__(bot, services)
         self.pending: set[tuple[int, int, int]] = set()
+        self.command_ids: set[int] = set()
 
     async def cog_load(self) -> None:
         if self.services.settings.enable_background_tasks:
@@ -27,6 +30,20 @@ class CommandCleanupFeature(Feature):
 
     async def cog_unload(self) -> None:
         self.sweep.cancel()
+
+    def remember_command(self, message_id: int) -> None:
+        self.command_ids.add(message_id)
+        if len(self.command_ids) > _REMEMBERED_LIMIT:
+            extra = len(self.command_ids) - _REMEMBERED_LIMIT
+            for item in list(self.command_ids)[:extra]:
+                self.command_ids.discard(item)
+
+    def is_command_message(self, message_id: int, content: str | None = None) -> bool:
+        if message_id in self.command_ids:
+            return True
+        if content is None:
+            return False
+        return looks_like_command(content, self.services.settings.command_prefix)
 
     def _enabled(self, guild_id: int, channel_id: int) -> bool:
         store = self.services.store
@@ -36,12 +53,24 @@ class CommandCleanupFeature(Feature):
             and channel_id not in store.protected_message_channels(guild_id)
         )
 
+    def _queue(self, guild_id: int, channel_id: int, message_id: int) -> None:
+        self.remember_command(message_id)
+        if self._enabled(guild_id, channel_id):
+            self.pending.add((guild_id, channel_id, message_id))
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        if message.guild is None or message.author.bot:
+            return
+        if not looks_like_command(message.content, self.services.settings.command_prefix):
+            return
+        self._queue(message.guild.id, message.channel.id, message.id)
+
     @commands.Cog.listener()
     async def on_command_completion(self, ctx: commands.Context[Any]) -> None:
         if ctx.guild is None or ctx.interaction is not None or ctx.author.bot or ctx.command is None:
             return
-        if self._enabled(ctx.guild.id, ctx.channel.id):
-            self.pending.add((ctx.guild.id, ctx.channel.id, ctx.message.id))
+        self._queue(ctx.guild.id, ctx.channel.id, ctx.message.id)
 
     @tasks.loop(minutes=SWEEP_MINUTES)
     async def sweep(self) -> None:
@@ -63,7 +92,7 @@ class CommandCleanupFeature(Feature):
                 message = await channel.fetch_message(message_id)
                 if (
                     not message.pinned and message.edited_at is None and not message.author.bot
-                    and message.content.startswith(self.services.settings.command_prefix)
+                    and looks_like_command(message.content, self.services.settings.command_prefix)
                 ):
                     await message.delete()
             except discord.NotFound:

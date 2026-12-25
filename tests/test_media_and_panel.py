@@ -76,8 +76,12 @@ def test_playlist_extract_keeps_allowlisted_pages_and_caps_length() -> None:
         {"title": "Offsite", "webpage_url": "https://example.com/track"},
         {"title": "Two", "webpage_url": "https://www.youtube.com/watch?v=ccccccccccc"},
     ]
-    tracks, truncated = tracks_from_playlist_info({"entries": entries})
+    tracks, truncated = tracks_from_playlist_info(
+        {"entries": [{**entries[0], "uploader": "Channel"}, *entries[1:]]}
+    )
     assert [track.title for track in tracks] == ["One", "Two"]
+    assert tracks[0].uploader == "Channel"
+    assert tracks[0].label() == "Channel — One"
     untitled, _ = tracks_from_playlist_info(
         {"entries": [{"url": "https://soundcloud.com/artist/world-on-fire", "ie_key": "Soundcloud"}]}
     )

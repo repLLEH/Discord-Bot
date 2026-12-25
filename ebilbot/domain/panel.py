@@ -632,6 +632,7 @@ def _twitch_lines(snapshot: PanelSnapshot) -> list[str]:
         lines = ["Для новой подписки сначала выберите канал Discord."]
     else:
         lines = [f"Новая подписка будет писать в <#{snapshot.twitch_destination_id}>."]
+    lines.append("Сменить чат уже добавленной подписки: `!twitch канал <канал> #чат`.")
     if not snapshot.twitch:
         lines.append("Нет отслеживаемых каналов.")
         return lines

@@ -7,6 +7,12 @@ from collections.abc import Collection
 SWEEP_MINUTES = 30
 
 
+def looks_like_command(content: str, prefix: str) -> bool:
+    """True for a user message that starts with the command prefix."""
+
+    return bool(prefix) and content.startswith(prefix)
+
+
 def cleanup_status(enabled: bool, seconds: int) -> str:
     if not enabled:
         return "Очистка выключена."

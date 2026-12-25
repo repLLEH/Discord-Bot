@@ -55,6 +55,7 @@ class ResolvedTrack:
     stream_url: str
     headers: dict[str, str]
     page_url: str
+    uploader: str = ""
 
 
 @dataclass(frozen=True)
@@ -106,7 +107,7 @@ class YtDlpResolver:
         resolved = await self.resolve(request)
         if isinstance(resolved, str):
             return resolved
-        return CollectedTracks((QueuedTrack(resolved.title, resolved.page_url),))
+        return CollectedTracks((QueuedTrack(resolved.title, resolved.page_url, resolved.uploader),))
 
     def _resolve_sync(self, request: MediaRequest) -> ResolvedTrack | str:
         import yt_dlp  # type: ignore[import-untyped]
@@ -146,7 +147,13 @@ class YtDlpResolver:
         if not isinstance(stream_url, str):
             stream_url = ""
         headers = _safe_headers(entry.get("http_headers"))
-        return ResolvedTrack(title=title, stream_url=stream_url, headers=headers, page_url=page_url)
+        return ResolvedTrack(
+            title=title,
+            stream_url=stream_url,
+            headers=headers,
+            page_url=page_url,
+            uploader=_entry_uploader(entry),
+        )
 
     def _collect_playlist_sync(self, url: str) -> CollectedTracks | str:
         import yt_dlp
@@ -329,12 +336,25 @@ def tracks_from_playlist_info(info: dict[str, Any]) -> tuple[list[QueuedTrack], 
             skipped += 1
             continue
         seen.add(page_url)
-        found.append(QueuedTrack(title, page_url))
+        found.append(QueuedTrack(title, page_url, _entry_uploader(item)))
     truncated = 0
     if len(found) > MAX_PLAYLIST_TRACKS:
         truncated = len(found) - MAX_PLAYLIST_TRACKS
         found = found[:MAX_PLAYLIST_TRACKS]
     return found, truncated
+
+
+def _entry_uploader(entry: dict[str, Any]) -> str:
+    for key in ("artist", "uploader", "channel", "creator", "album_artist"):
+        raw = entry.get(key)
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+    artists = entry.get("artists")
+    if isinstance(artists, list):
+        names = [item.strip() for item in artists if isinstance(item, str) and item.strip()]
+        if names:
+            return ", ".join(names)
+    return ""
 
 
 def _entry_title(entry: dict[str, Any], page_url: str) -> str:

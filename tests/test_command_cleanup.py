@@ -33,6 +33,31 @@ async def test_commands_swept_without_scanning_history(harness: Any, monkeypatch
     channel.history.assert_not_called()
 
 
+async def test_unknown_prefix_commands_are_queued_for_deletion(harness: Any) -> None:
+    cog = harness.bot.get_cog("CommandCleanupFeature")
+    guild = Mock(id=1)
+    channel = Mock(id=2)
+    message = SimpleNamespace(
+        id=11,
+        guild=guild,
+        channel=channel,
+        author=SimpleNamespace(bot=False),
+        content="!неттакой",
+    )
+    await cog.on_message(message)
+    assert (1, 2, 11) in cog.pending
+    assert cog.is_command_message(11, "!неттакой")
+    ignored = SimpleNamespace(
+        id=12,
+        guild=guild,
+        channel=channel,
+        author=SimpleNamespace(bot=False),
+        content="просто текст",
+    )
+    await cog.on_message(ignored)
+    assert (1, 2, 12) not in cog.pending
+
+
 async def test_sweep_respects_settings_and_permissions_at_deletion(harness: Any, monkeypatch: Any) -> None:
     bot = harness.bot
     cog = bot.get_cog("CommandCleanupFeature")

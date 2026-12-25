@@ -65,7 +65,7 @@ class FakeMedia:
         url = request.url or ""
         for track in self.tracks:
             if track.page_url == url:
-                return ResolvedTrack(track.title, "", {}, track.page_url)
+                return ResolvedTrack(track.title, "", {}, track.page_url, track.uploader)
         return "Не удалось получить аудио по этому запросу."
 
 
@@ -194,3 +194,28 @@ async def test_stop_clears_queue_and_idle_disconnects(harness: Any, monkeypatch:
     assert "очередь очищена" in ctx.messages[0]["content"]
     await asyncio.sleep(0.05)
     assert voice.disconnected
+
+
+async def test_leave_and_reload_keep_the_track_queue(harness: Any) -> None:
+    from ebilbot.store import StateStore
+
+    cog = harness.bot.get_cog("VoiceFeature")
+    guild = FakeGuild(21)
+    voice = FakeVoice()
+    ctx = FakeCtx(guild)
+    ctx.voice_client = voice
+    session = cog._session(ctx)
+    session.queue.start(QueuedTrack("Сейчас", "https://youtu.be/now", "Автор"))
+    session.queue.enqueue([QueuedTrack("Дальше", "https://youtu.be/next", "Другой")])
+    cog._persist_queue(21, session)
+    await cog.leave(ctx)
+    assert session.queue.current is not None
+    assert session.queue.current.label() == "Автор — Сейчас"
+    loaded = StateStore(harness.bot.services.store.path)
+    current, upcoming = loaded.playback_queue(21)
+    assert current is not None and current.title == "Сейчас"
+    assert upcoming[0].uploader == "Другой"
+    cog._sessions.clear()
+    restored = cog.session_for(21)
+    assert restored.queue.current is not None
+    assert restored.queue.upcoming[0].title == "Дальше"

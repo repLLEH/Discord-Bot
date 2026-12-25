@@ -26,8 +26,10 @@ def test_allowlist_and_persistence(tmp_path: Path) -> None:
     assert store.allows(1, 9)
     assert not store.allows(1, 3)
     store.add_twitch(1, "gaules", discord_channel_id=9, message="привет", is_live=False)
+    assert store.set_twitch_channel(1, "gaules", 15) is True
     reloaded = StateStore(path)
     assert reloaded.twitch_subscriptions(1)[0].message == "привет"
+    assert reloaded.twitch_subscriptions(1)[0].discord_channel_id == 15
     assert reloaded.remove_channel(1, 9) is True
     assert reloaded.allows(1, 3)
     assert StateStore(path).allows(1, 3)
@@ -61,6 +63,24 @@ async def test_channel_add_command_path(harness) -> None:
     empty = FakeCtx(guild, channel)
     await cog.channel_list(empty)
     assert "<#7>" in empty.messages[0]["embed"].description
+
+
+async def test_twitch_channel_command_moves_alerts(harness) -> None:
+    cog = harness.bot.get_cog("TwitchFeature")
+    assert cog is not None
+    guild = FakeGuild(42)
+    channel = guild.add(FakeChannel(7, "alerts"))
+    ctx = FakeCtx(guild, channel)
+    missing = FakeCtx(guild, channel)
+    await cog.twitch_channel(missing, "gaules", target=None)
+    assert "не найден" in missing.messages[0]["content"]
+    harness.bot.services.store.add_twitch(42, "gaules", discord_channel_id=7, message="привет", is_live=False)
+    await cog.twitch_channel(ctx, "https://twitch.tv/Gaules", target="<#15>")
+    assert harness.bot.services.store.twitch_subscriptions(42)[0].discord_channel_id == 15
+    assert "<#15>" in ctx.messages[0]["content"]
+    here = FakeCtx(guild, channel)
+    await cog.twitch_channel(here, "gaules", target=None)
+    assert harness.bot.services.store.twitch_subscriptions(42)[0].discord_channel_id == 7
 
 
 def test_permissions_object_used_by_gate() -> None:

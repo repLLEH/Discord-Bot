@@ -12,7 +12,7 @@ from ebilbot.bot import EbilBot
 from ebilbot.command_guard import is_guarded
 from ebilbot.config import Settings
 from ebilbot.domain.failures import command_failure_text
-from ebilbot.phrases import BAD_ARGS, UNKNOWN, WEATHER_ERROR
+from ebilbot.phrases import BAD_ARGS, MISSING_ARGS, UNKNOWN, WEATHER_ERROR
 from ebilbot.registry import Feature, FeatureRegistry
 from ebilbot.services import build_services
 from tests.conftest import make_settings
@@ -117,6 +117,15 @@ async def test_unknown_command_replies_to_the_user_not_the_system_channel(harnes
     await harness.bot.on_command_error(known, commands.MissingPermissions(["administrator"]))
     assert system.sent == ["❌ У вас нет прав администратора для выполнения этой команды."]
     assert known.messages[0]["content"] == "Подробности в <#9>."
+
+    missing = FakeCtx(guild, origin)
+    missing.bot = harness.bot
+    missing.command = harness.bot.get_command("play")  # type: ignore[attr-defined]
+    play = missing.command
+    assert play is not None
+    await harness.bot.on_command_error(missing, commands.MissingRequiredArgument(play.params["query"]))
+    assert missing.messages[0]["content"] == MISSING_ARGS.format(prefix="!")
+    assert system.sent == ["❌ У вас нет прав администратора для выполнения этой команды."]
 
 
 async def test_command_error_handler_replies_without_raising(harness: Any, caplog: Any) -> None:

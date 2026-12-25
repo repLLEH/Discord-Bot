@@ -19,6 +19,15 @@ class QueuedTrack:
 
     title: str
     page_url: str
+    uploader: str = ""
+
+    def label(self) -> str:
+        """Author and title when the author is known."""
+
+        author = self.uploader.strip()
+        if author:
+            return f"{author} — {self.title}"
+        return self.title
 
 
 @dataclass

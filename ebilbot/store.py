@@ -10,7 +10,9 @@ from pathlib import Path
 from typing import Any
 
 from ebilbot.domain.audit import KNOWN_EVENT_KEYS
+from ebilbot.domain.media import playback_source_allowed
 from ebilbot.domain.player import DEFAULT_VOLUME, clamp_volume
+from ebilbot.domain.queue import MAX_QUEUE_TRACKS, QueuedTrack
 from ebilbot.domain.radio import ROTATION, STATION_INDEX, Station
 from ebilbot.domain.starboard import MAX_THRESHOLD, StarboardSettings, valid_emoji
 from ebilbot.domain.twitch import default_twitch_message
@@ -174,6 +176,16 @@ class StateStore:
         if record is None:
             return False
         record["message"] = message
+        self.save()
+        return True
+
+    def set_twitch_channel(self, guild_id: int, channel_name: str, discord_channel_id: int) -> bool:
+        if discord_channel_id <= 0:
+            return False
+        record = self._twitch_record(guild_id, channel_name)
+        if record is None:
+            return False
+        record["discord_channel_id"] = discord_channel_id
         self.save()
         return True
 
@@ -390,6 +402,40 @@ class StateStore:
             found.add(subscription.discord_channel_id)
         return found
 
+    def playback_queue(self, guild_id: int) -> tuple[QueuedTrack | None, list[QueuedTrack]]:
+        raw = self._read(guild_id).get("playback_queue")
+        if not isinstance(raw, dict):
+            return None, []
+        current = _parse_queued_track(raw.get("current"))
+        upcoming_raw = raw.get("upcoming")
+        upcoming: list[QueuedTrack] = []
+        if isinstance(upcoming_raw, list):
+            for item in upcoming_raw:
+                track = _parse_queued_track(item)
+                if track is not None:
+                    upcoming.append(track)
+                if (0 if current is None else 1) + len(upcoming) >= MAX_QUEUE_TRACKS:
+                    break
+        return current, upcoming
+
+    def set_playback_queue(
+        self,
+        guild_id: int,
+        current: QueuedTrack | None,
+        upcoming: Collection[QueuedTrack],
+    ) -> None:
+        guild = self._edit(guild_id)
+        saved_upcoming = [_queued_track_payload(track) for track in upcoming]
+        if current is None and not saved_upcoming:
+            guild.pop("playback_queue", None)
+        else:
+            payload: dict[str, Any] = {"upcoming": saved_upcoming}
+            if current is not None:
+                payload["current"] = _queued_track_payload(current)
+            guild["playback_queue"] = payload
+        self._drop_if_empty(guild_id)
+        self.save()
+
     def set_twitch_live(self, guild_id: int, channel_name: str, is_live: bool) -> None:
         record = self._twitch_record(guild_id, channel_name)
         if record is None:
@@ -446,6 +492,7 @@ class StateStore:
             and not guild.get("radio_rotation")
             and not guild.get("cleanup")
             and guild.get("player_volume") is None
+            and not guild.get("playback_queue")
         ):
             self._guilds.pop(str(guild_id), None)
 
@@ -454,6 +501,27 @@ def _positive_id(raw: object) -> int | None:
     if isinstance(raw, int) and raw > 0:
         return raw
     return None
+
+
+def _queued_track_payload(track: QueuedTrack) -> dict[str, str]:
+    payload = {"title": track.title, "page_url": track.page_url}
+    if track.uploader.strip():
+        payload["uploader"] = track.uploader.strip()
+    return payload
+
+
+def _parse_queued_track(raw: object) -> QueuedTrack | None:
+    if not isinstance(raw, dict):
+        return None
+    title = raw.get("title")
+    page_url = raw.get("page_url")
+    uploader = raw.get("uploader")
+    if not isinstance(title, str) or not title.strip():
+        return None
+    if not isinstance(page_url, str) or not playback_source_allowed(page_url):
+        return None
+    author = uploader.strip() if isinstance(uploader, str) else ""
+    return QueuedTrack(title.strip(), page_url, author)
 
 
 def _parse_subscription(name: str, raw: object) -> TwitchSubscription | None:

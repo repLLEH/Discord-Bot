@@ -130,6 +130,36 @@ def user_is_ignored(ignored: Collection[int], user_id: int | None) -> bool:
     return user_id is not None and user_id in ignored
 
 
+def initiator_line(person: str | None) -> str:
+    """Who performed the logged action."""
+    return f"Инициатор: {person or 'неизвестно'}"
+
+
+# Event keys whose Discord audit-log action can name the moderator.
+INITIATOR_AUDIT_ACTIONS: dict[str, str] = {
+    "member_leave": "kick",
+    "member_update": "member_update",
+    "member_ban": "ban",
+    "member_unban": "unban",
+    "message_delete": "message_delete",
+    "message_bulk_delete": "message_bulk_delete",
+    "channel_create": "channel_create",
+    "channel_delete": "channel_delete",
+    "channel_update": "channel_update",
+    "thread_create": "thread_create",
+    "thread_delete": "thread_delete",
+    "thread_update": "thread_update",
+    "role_create": "role_create",
+    "role_delete": "role_delete",
+    "role_update": "role_update",
+    "voice_move": "member_move",
+    "guild_update": "guild_update",
+    "emoji_update": "emoji_update",
+    "invite_create": "invite_create",
+    "invite_delete": "invite_delete",
+}
+
+
 def clip(text: str, limit: int = 300) -> str:
     cleaned = " ".join(text.split())
     if len(cleaned) <= limit:

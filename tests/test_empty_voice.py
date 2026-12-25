@@ -41,7 +41,9 @@ async def test_leaves_when_only_bots_remain(setup: Any) -> None:
     await _update(setup)
     await asyncio.sleep(0.05)
     assert setup.voice.disconnected
-    assert setup.session.queue.is_idle() and setup.session.alone_task is None
+    assert setup.session.queue.current is not None
+    assert [item.title for item in setup.session.queue.upcoming] == ["Ещё"]
+    assert setup.session.alone_task is None
 
 
 async def test_returning_listener_cancels_disconnect(setup: Any) -> None:

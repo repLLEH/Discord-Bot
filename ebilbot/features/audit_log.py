@@ -12,11 +12,13 @@ from discord.ext import commands
 
 from ebilbot.domain.audit import (
     EVENT_TYPES,
+    INITIATOR_AUDIT_ACTIONS,
     KNOWN_EVENT_KEYS,
     clip,
     collection_change_summary,
     event_title,
     guild_update_summary,
+    initiator_line,
     is_all_events_word,
     member_update_summary,
     message_edit_summary,
@@ -28,6 +30,7 @@ from ebilbot.domain.audit import (
     user_is_ignored,
     voice_event_key,
 )
+from ebilbot.domain.cleanup import looks_like_command
 from ebilbot.registry import Feature, registry
 from ebilbot.services import Services
 
@@ -178,11 +181,26 @@ class AuditLogFeature(Feature):
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
-        await self._emit(member.guild.id, "member_join", _person(member), actor_id=member.id)
+        await self._emit(
+            member.guild.id,
+            "member_join",
+            _person(member),
+            actor_id=member.id,
+            initiator=member,
+            guild=member.guild,
+        )
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member) -> None:
-        await self._emit(member.guild.id, "member_leave", _person(member), actor_id=member.id)
+        await self._emit(
+            member.guild.id,
+            "member_leave",
+            _person(member),
+            actor_id=member.id,
+            initiator=member,
+            guild=member.guild,
+            target_id=member.id,
+        )
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
@@ -194,24 +212,50 @@ class AuditLogFeature(Feature):
         )
         if summary is None:
             return
-        await self._emit(after.guild.id, "member_update", f"{_person(after)}\n{summary}", actor_id=after.id)
+        await self._emit(
+            after.guild.id,
+            "member_update",
+            f"{_person(after)}\n{summary}",
+            actor_id=after.id,
+            initiator=after,
+            guild=after.guild,
+            target_id=after.id,
+        )
 
     @commands.Cog.listener()
     async def on_member_ban(self, guild: discord.Guild, user: discord.abc.User) -> None:
-        await self._emit(guild.id, "member_ban", _person(user), actor_id=user.id)
+        await self._emit(
+            guild.id,
+            "member_ban",
+            _person(user),
+            actor_id=user.id,
+            guild=guild,
+            target_id=user.id,
+        )
 
     @commands.Cog.listener()
     async def on_member_unban(self, guild: discord.Guild, user: discord.abc.User) -> None:
-        await self._emit(guild.id, "member_unban", _person(user), actor_id=user.id)
+        await self._emit(
+            guild.id,
+            "member_unban",
+            _person(user),
+            actor_id=user.id,
+            guild=guild,
+            target_id=user.id,
+        )
 
     @commands.Cog.listener()
     async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
         if payload.guild_id is None:
             return
         cached = payload.cached_message
-        content = clip(cached.content) if cached is not None and cached.content else "—"
+        content = cached.content if cached is not None else None
+        if self._is_command_delete(getattr(payload, "message_id", 0), content):
+            return
+        shown = clip(content) if content else "—"
         author = _person(cached.author) if cached is not None else "не в кэше"
-        text = f"Канал: <#{payload.channel_id}>\nАвтор: {author}\nТекст: {content}"
+        text = f"Канал: <#{payload.channel_id}>\nАвтор: {author}\nТекст: {shown}"
+        guild = self.bot.get_guild(payload.guild_id)
         await self._emit(
             payload.guild_id,
             "message_delete",
@@ -219,6 +263,10 @@ class AuditLogFeature(Feature):
             source_channel_ids=(payload.channel_id,),
             actor_id=_user_id(cached.author) if cached is not None else None,
             attachments=getattr(cached, "attachments", ()),
+            initiator=None if cached is None else cached.author,
+            guild=guild,
+            target_id=_user_id(cached.author) if cached is not None else None,
+            channel_id=payload.channel_id,
         )
 
     @commands.Cog.listener()
@@ -240,11 +288,19 @@ class AuditLogFeature(Feature):
             text,
             source_channel_ids=(payload.channel_id,),
             actor_id=_user_id(cached_author),
+            initiator=cached_author,
+            guild=self.bot.get_guild(payload.guild_id),
         )
 
     @commands.Cog.listener()
     async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent) -> None:
         if payload.guild_id is None:
+            return
+        cached_messages = getattr(payload, "cached_messages", ())
+        if cached_messages and all(
+            self._is_command_delete(getattr(item, "id", 0), getattr(item, "content", None))
+            for item in cached_messages
+        ):
             return
         text = f"Канал: <#{payload.channel_id}>\nУдалено сообщений: {len(payload.message_ids)}"
         await self._emit(
@@ -252,11 +308,20 @@ class AuditLogFeature(Feature):
             "message_bulk_delete",
             text,
             source_channel_ids=(payload.channel_id,),
+            guild=self.bot.get_guild(payload.guild_id),
+            channel_id=payload.channel_id,
+            count=len(payload.message_ids),
         )
 
     @commands.Cog.listener()
     async def on_guild_channel_create(self, channel: discord.abc.GuildChannel) -> None:
-        await self._emit(channel.guild.id, "channel_create", _place(channel))
+        await self._emit(
+            channel.guild.id,
+            "channel_create",
+            _place(channel),
+            guild=channel.guild,
+            target_id=channel.id,
+        )
 
     @commands.Cog.listener()
     async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
@@ -265,6 +330,8 @@ class AuditLogFeature(Feature):
             "channel_delete",
             _place(channel),
             source_channel_ids=_related_channel_ids(channel),
+            guild=channel.guild,
+            target_id=channel.id,
         )
 
     @commands.Cog.listener()
@@ -280,15 +347,31 @@ class AuditLogFeature(Feature):
             "channel_update",
             f"{_place(after)}\n{summary}",
             source_channel_ids=_related_channel_ids(after),
+            guild=after.guild,
+            target_id=after.id,
         )
 
     @commands.Cog.listener()
     async def on_thread_create(self, thread: discord.Thread) -> None:
-        await self._emit(thread.guild.id, "thread_create", _place(thread), source_channel_ids=_related_channel_ids(thread))
+        await self._emit(
+            thread.guild.id,
+            "thread_create",
+            _place(thread),
+            source_channel_ids=_related_channel_ids(thread),
+            guild=thread.guild,
+            target_id=thread.id,
+        )
 
     @commands.Cog.listener()
     async def on_thread_delete(self, thread: discord.Thread) -> None:
-        await self._emit(thread.guild.id, "thread_delete", _place(thread), source_channel_ids=_related_channel_ids(thread))
+        await self._emit(
+            thread.guild.id,
+            "thread_delete",
+            _place(thread),
+            source_channel_ids=_related_channel_ids(thread),
+            guild=thread.guild,
+            target_id=thread.id,
+        )
 
     @commands.Cog.listener()
     async def on_thread_update(self, before: discord.Thread, after: discord.Thread) -> None:
@@ -299,21 +382,29 @@ class AuditLogFeature(Feature):
             "thread_update",
             f"{_place(after)}\n{summary}",
             source_channel_ids=_related_channel_ids(after),
+            guild=after.guild,
+            target_id=after.id,
         )
 
     @commands.Cog.listener()
     async def on_guild_role_create(self, role: discord.Role) -> None:
-        await self._emit(role.guild.id, "role_create", _role_line(role))
+        await self._emit(role.guild.id, "role_create", _role_line(role), guild=role.guild, target_id=role.id)
 
     @commands.Cog.listener()
     async def on_guild_role_delete(self, role: discord.Role) -> None:
-        await self._emit(role.guild.id, "role_delete", _role_line(role))
+        await self._emit(role.guild.id, "role_delete", _role_line(role), guild=role.guild, target_id=role.id)
 
     @commands.Cog.listener()
     async def on_guild_role_update(self, before: discord.Role, after: discord.Role) -> None:
         extra = _fields_changed(before, after, ("colour", "hoist", "mentionable", "permissions"))
         summary = place_update_summary(before.name, after.name, extra)
-        await self._emit(after.guild.id, "role_update", f"{_role_line(after)}\n{summary}")
+        await self._emit(
+            after.guild.id,
+            "role_update",
+            f"{_role_line(after)}\n{summary}",
+            guild=after.guild,
+            target_id=after.id,
+        )
 
     @commands.Cog.listener()
     async def on_voice_state_update(
@@ -333,7 +424,15 @@ class AuditLogFeature(Feature):
             text = f"{_person(member)} вышел из {_channel_name(before.channel)}"
         else:
             text = f"{_person(member)}: {_channel_name(before.channel)} → {_channel_name(after.channel)}"
-        await self._emit(member.guild.id, key, text, actor_id=member.id)
+        await self._emit(
+            member.guild.id,
+            key,
+            text,
+            actor_id=member.id,
+            initiator=member,
+            guild=member.guild,
+            target_id=member.id,
+        )
 
     @commands.Cog.listener()
     async def on_guild_update(self, before: discord.Guild, after: discord.Guild) -> None:
@@ -343,7 +442,7 @@ class AuditLogFeature(Feature):
             icon_changed=before.icon != after.icon,
             description_changed=before.description != after.description,
         )
-        await self._emit(after.id, "guild_update", summary)
+        await self._emit(after.id, "guild_update", summary, guild=after, target_id=after.id)
 
     @commands.Cog.listener()
     async def on_guild_emojis_update(
@@ -358,7 +457,7 @@ class AuditLogFeature(Feature):
         )
         if summary is None:
             return
-        await self._emit(guild.id, "emoji_update", f"Эмодзи\n{summary}")
+        await self._emit(guild.id, "emoji_update", f"Эмодзи\n{summary}", guild=guild)
 
     @commands.Cog.listener()
     async def on_guild_stickers_update(
@@ -373,7 +472,7 @@ class AuditLogFeature(Feature):
         )
         if summary is None:
             return
-        await self._emit(guild.id, "emoji_update", f"Стикеры\n{summary}")
+        await self._emit(guild.id, "emoji_update", f"Стикеры\n{summary}", guild=guild)
 
     @commands.Cog.listener()
     async def on_invite_create(self, invite: discord.Invite) -> None:
@@ -400,6 +499,8 @@ class AuditLogFeature(Feature):
             f"Код: `{invite.code}`\nКанал: {mention or '—'}",
             source_channel_ids=source,
             actor_id=inviter_id,
+            initiator=invite.inviter,
+            guild=guild,
         )
 
     async def _emit(
@@ -411,6 +512,11 @@ class AuditLogFeature(Feature):
         source_channel_ids: tuple[int, ...] = (),
         actor_id: int | None = None,
         attachments: Sequence[discord.Attachment] = (),
+        initiator: object | None = None,
+        guild: object | None = None,
+        target_id: int | None = None,
+        channel_id: int | None = None,
+        count: int | None = None,
     ) -> None:
         if guild_id is None:
             return
@@ -421,6 +527,19 @@ class AuditLogFeature(Feature):
             return
         if settings.channel_id in source_channel_ids:
             return
+        found = await self._lookup_initiator(
+            guild,
+            key,
+            target_id=target_id,
+            channel_id=channel_id,
+            count=count,
+        )
+        if found is not None:
+            initiator = found
+        initiator_id = _user_id(initiator)
+        if user_is_ignored(settings.ignored_users, initiator_id):
+            return
+        description = f"{description.strip()}\n{initiator_line(_person(initiator) if initiator is not None else None)}"
         channel = self.bot.get_channel(settings.channel_id)
         send = getattr(channel, "send", None)
         guild = getattr(channel, "guild", None)
@@ -452,6 +571,37 @@ class AuditLogFeature(Feature):
             await send(embed=embed)
         except Exception as exc:
             logger.error("Audit log guild=%s event=%s failed: %s", guild_id, key, type(exc).__name__)
+
+    def _is_command_delete(self, message_id: int, content: str | None) -> bool:
+        cleanup = self.bot.get_cog("CommandCleanupFeature")
+        checker = getattr(cleanup, "is_command_message", None)
+        if callable(checker) and checker(message_id, content):
+            return True
+        if content is None:
+            return False
+        return looks_like_command(content, self.services.settings.command_prefix)
+
+    async def _lookup_initiator(
+        self,
+        guild: object | None,
+        key: str,
+        *,
+        target_id: int | None,
+        channel_id: int | None,
+        count: int | None,
+    ) -> object | None:
+        action_name = INITIATOR_AUDIT_ACTIONS.get(key)
+        action = None if action_name is None else getattr(discord.AuditLogAction, action_name, None)
+        logs = getattr(guild, "audit_logs", None)
+        if action is None or not callable(logs):
+            return None
+        try:
+            async for entry in logs(limit=8, action=action):
+                if _audit_entry_matches(entry, target_id=target_id, channel_id=channel_id, count=count):
+                    return getattr(entry, "user", None)
+        except Exception as exc:
+            logger.info("Audit initiator lookup failed: %s", type(exc).__name__)
+        return None
 
 
 async def _cached_images(attachments: Sequence[discord.Attachment]) -> list[discord.File]:
@@ -542,6 +692,27 @@ def _related_channel_ids(channel: object) -> tuple[int, ...]:
     if isinstance(parent_id, int):
         found.append(parent_id)
     return tuple(found)
+
+
+def _audit_entry_matches(
+    entry: object,
+    *,
+    target_id: int | None,
+    channel_id: int | None,
+    count: int | None,
+) -> bool:
+    if target_id is not None:
+        found = _user_id(getattr(entry, "target", None))
+        if found is not None and found != target_id:
+            return False
+    extra = getattr(entry, "extra", None)
+    extra_channel = getattr(getattr(extra, "channel", None), "id", None)
+    if channel_id is not None and isinstance(extra_channel, int) and extra_channel != channel_id:
+        return False
+    extra_count = getattr(extra, "count", None)
+    if count is not None and isinstance(extra_count, int) and extra_count != count:
+        return False
+    return True
 
 
 def _fields_changed(before: object, after: object, fields: tuple[str, ...]) -> bool:

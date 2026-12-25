@@ -114,7 +114,7 @@ class EbilBot(commands.Bot):
             return
         if isinstance(error, commands.MissingRequiredArgument):
             logger.info("Command %s rejected: %s", name, type(error).__name__)
-            await safe_reply(context, MISSING_ARGS.format(prefix=prefix), command_name=name)
+            await safe_reply(context, MISSING_ARGS.format(prefix=prefix), command_name=name, redirect=False)
             return
         if isinstance(error, commands.NoPrivateMessage):
             logger.info("Command %s rejected: %s", name, type(error).__name__)

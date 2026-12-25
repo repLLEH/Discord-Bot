@@ -234,6 +234,7 @@ async def test_listeners_honor_type_filter_and_skip_the_log_channel(harness: Any
     await cog.on_raw_message_delete(SimpleNamespace(guild_id=42, channel_id=5, cached_message=None))
     assert sink.sent[0]["embed"].title == "Удаление сообщения"
     assert "не в кэше" in sink.sent[0]["embed"].description
+    assert "Инициатор:" in sink.sent[0]["embed"].description
 
     person = _Person("Ann")
     room = SimpleNamespace(id=10, name="лобби")
@@ -280,6 +281,7 @@ async def test_listeners_honor_type_filter_and_skip_the_log_channel(harness: Any
         SimpleNamespace(channel=room),
     )
     assert len(sink.sent) == 4
+    assert "Инициатор:" in sink.sent[-1]["embed"].description
 
 
 def _image(name: str = "photo.jpg", mime: str | None = "image/jpeg", size: int = 10) -> SimpleNamespace:
@@ -374,3 +376,48 @@ async def test_delete_respects_ignore_added_during_download(harness: Any) -> Non
     image.to_file.side_effect = download
     await _cog(harness).on_raw_message_delete(_deleted(image))
     assert not sink.sent
+
+
+async def test_command_deletes_are_not_logged(harness: Any) -> None:
+    sink = _arm(harness, "message_delete")
+    cleanup = harness.bot.get_cog("CommandCleanupFeature")
+    cleanup.remember_command(77)
+    cached = SimpleNamespace(id=77, content="!время", author=_Person("Ann"), attachments=())
+    await _cog(harness).on_raw_message_delete(
+        SimpleNamespace(guild_id=42, channel_id=5, message_id=77, cached_message=cached)
+    )
+    await _cog(harness).on_raw_message_delete(
+        SimpleNamespace(
+            guild_id=42,
+            channel_id=5,
+            message_id=78,
+            cached_message=SimpleNamespace(id=78, content="!неттакой", author=_Person("Ann"), attachments=()),
+        )
+    )
+    assert sink.sent == []
+    await _cog(harness).on_raw_message_delete(_deleted())
+    assert len(sink.sent) == 1
+    assert "Инициатор:" in sink.sent[0]["embed"].description
+
+
+async def test_audit_log_records_the_moderator_from_discord(harness: Any) -> None:
+    sink = _arm(harness, "member_ban")
+    moderator = _Person("Mod")
+    moderator.id = 9
+    moderator.mention = "<@9>"
+
+    class _Logs:
+        def __aiter__(self) -> Any:
+            return self
+
+        async def __anext__(self) -> Any:
+            if getattr(self, "done", False):
+                raise StopAsyncIteration
+            self.done = True
+            return SimpleNamespace(user=moderator, target=SimpleNamespace(id=3), extra=None)
+
+    guild = SimpleNamespace(id=42, audit_logs=lambda **kwargs: _Logs())
+    banned = _Person("Ann")
+    banned.guild = guild
+    await _cog(harness).on_member_ban(guild, banned)
+    assert "Инициатор: <@9>" in sink.sent[0]["embed"].description

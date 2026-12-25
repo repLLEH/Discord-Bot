@@ -60,6 +60,7 @@ class PlayerSnapshot:
     playing: bool
     radio: bool
     opus: bool = False
+    uploader: str = ""
 
 
 @dataclass(frozen=True)
@@ -133,12 +134,13 @@ def player_buttons(snapshot: PlayerSnapshot) -> tuple[PlayerButton, ...]:
 def render_player_panel(snapshot: PlayerSnapshot, *, notice: str | None = None) -> PlayerPanelText:
     """Russian panel text for the current track, queue, and volume."""
 
-    if snapshot.paused and snapshot.title:
-        status = f"Пауза: **{snapshot.title}**"
-    elif snapshot.radio and snapshot.title:
-        status = f"В эфире: **{snapshot.title}**"
-    elif snapshot.title:
-        status = f"**{snapshot.title}**"
+    shown = _track_heading(snapshot.title, snapshot.uploader)
+    if snapshot.paused and shown:
+        status = f"Пауза: **{shown}**"
+    elif snapshot.radio and shown:
+        status = f"В эфире: **{shown}**"
+    elif shown:
+        status = f"**{shown}**"
     else:
         status = "Сейчас ничего не играет."
     lines = [
@@ -155,3 +157,12 @@ def render_player_panel(snapshot: PlayerSnapshot, *, notice: str | None = None) 
 
 def volume_reply(percent: int) -> str:
     return f"🔊 Громкость: {clamp_volume(percent)}%."
+
+
+def _track_heading(title: str | None, uploader: str) -> str | None:
+    if not title:
+        return None
+    author = uploader.strip()
+    if author:
+        return f"{author} — {title}"
+    return title

@@ -35,9 +35,9 @@ def test_volume_parse_clamp_and_step() -> None:
 
 
 def test_player_panel_shows_track_volume_and_pause_button() -> None:
-    playing = PlayerSnapshot("Трек", 2, 70, False, True, False)
+    playing = PlayerSnapshot("Трек", 2, 70, False, True, False, uploader="Автор")
     text = render_player_panel(playing)
-    assert "Трек" in text.description
+    assert "Автор — Трек" in text.description
     assert "70%" in text.description
     assert "В очереди: 2" in text.description
     labels = [button.label for button in player_buttons(playing)]
@@ -86,12 +86,12 @@ async def test_player_and_now_playing_share_controls(harness: Any) -> None:
     ctx = FakeCtx(guild)
     ctx.voice_client = voice
     session = voice_cog.session_for(12)
-    session.queue.start(QueuedTrack("Песня", "https://youtu.be/song"))
+    session.queue.start(QueuedTrack("Песня", "https://youtu.be/song", "Исполнитель"))
     session.queue.enqueue([QueuedTrack("Дальше", "https://youtu.be/next")])
     await player.callback(cog, ctx)
     embed = ctx.messages[0]["embed"]
     assert embed.title == "🎵 Сейчас играет"
-    assert "Песня" in embed.description
+    assert "Исполнитель — Песня" in embed.description
     assert "100%" in embed.description
     view = ctx.messages[0]["view"]
     labels = [item.label for item in view.children]
@@ -116,3 +116,4 @@ async def test_player_and_now_playing_share_controls(harness: Any) -> None:
     assert panel.timeout is None
     await voice_cog.leave(ctx)
     assert session.panel is None and panel.is_finished()
+    assert [item.title for item in session.queue.upcoming] == ["Дальше"]

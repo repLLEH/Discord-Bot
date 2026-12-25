@@ -64,7 +64,8 @@ class VoiceFeature(Feature):
         self._sessions: dict[int, GuildPlayback] = {}
 
     async def cog_unload(self) -> None:
-        for session in self._sessions.values():
+        for guild_id, session in self._sessions.items():
+            self._persist_queue(guild_id, session)
             self._cancel_idle(session)
             self._cancel_alone(session)
             if session.panel is not None:
@@ -103,7 +104,13 @@ class VoiceFeature(Feature):
             return
         session = self._session(ctx)
         session.announce_channel_id = ctx.channel.id
-        self._arm_idle(ctx, session)
+        voice = None if ctx.guild is None else ctx.guild.voice_client
+        if ctx.guild is not None and _is_voice_client(voice) and not session.queue.is_idle():
+            async with session.lock:
+                await self._resume_saved_locked(ctx.guild.id, voice, session)
+            await self.refresh_player_panel(ctx.guild.id)
+        else:
+            self._arm_idle(ctx, session)
         await ctx.reply(f"✅ Подключился к каналу **{channel.name}**")
 
     @commands.command(name="leave", aliases=["отключиться"], brief="выйти из голосового канала")
@@ -113,7 +120,8 @@ class VoiceFeature(Feature):
         if voice is None:
             await ctx.reply("❌ Я не подключен к голосовому каналу")
             return
-        await self._disconnect_session(self._session(ctx), voice)
+        guild_id = 0 if ctx.guild is None else ctx.guild.id
+        await self._disconnect_session(self._session(ctx), voice, guild_id)
         await ctx.reply("✅ Отключился от голосового канала")
 
     @commands.Cog.listener()
@@ -127,6 +135,7 @@ class VoiceFeature(Feature):
         if not _is_voice_client(voice) or not voice.is_connected():
             if session is not None:
                 self._cancel_alone(session)
+                self._persist_queue(guild.id, session)
             return
         session = self.session_for(guild.id)
         if _has_listeners(voice):
@@ -144,7 +153,7 @@ class VoiceFeature(Feature):
         if not voice.is_connected() or _has_listeners(voice):
             return
         try:
-            await self._disconnect_session(session, voice)
+            await self._disconnect_session(session, voice, guild_id)
         except Exception as exc:
             log_failure("Empty voice disconnect", exc)
             return
@@ -156,12 +165,12 @@ class VoiceFeature(Feature):
                 log_failure("Empty voice notice", exc)
         logger.info("Left empty voice channel guild=%s", guild_id)
 
-    async def _disconnect_session(self, session: GuildPlayback, voice: Any) -> None:
+    async def _disconnect_session(self, session: GuildPlayback, voice: Any, guild_id: int) -> None:
         self._cancel_idle(session)
         self._cancel_alone(session)
         session.generation += 1
-        session.queue.clear_all()
         session.radio = None
+        self._persist_queue(guild_id, session)
         if session.panel is not None:
             await session.panel.retire()
         await voice.disconnect(force=False)
@@ -203,8 +212,10 @@ class VoiceFeature(Feature):
                 await self._halt(voice)
                 session.radio = None
                 session.queue.clear_all()
-            busy = _voice_busy(voice) or session.queue.current is not None
+                self._persist_queue(ctx.guild.id, session)
+            busy = _voice_busy(voice)
             added, dropped = session.queue.enqueue(collected.tracks)
+            self._persist_queue(ctx.guild.id, session)
             if added == 0:
                 await status.edit(content="❌ Очередь заполнена, больше треков не добавляю.")
                 return
@@ -212,7 +223,7 @@ class VoiceFeature(Feature):
                 notice = _queued_reply(collected, added, dropped, session.queue)
                 await self._show_panel(ctx, status, notice=notice)
                 return
-            started = await self._advance_locked(ctx.guild.id, voice, session)
+            started = await self._start_or_advance_locked(ctx.guild.id, voice, session)
         if started is None:
             await status.edit(content="❌ Не удалось начать ни один трек из этого запроса.")
             self._arm_idle(ctx, session)
@@ -249,7 +260,8 @@ class VoiceFeature(Feature):
         if removed is None:
             await ctx.reply("❌ В очереди нет трека с таким номером. Номера показывает `!очередь`.")
             return
-        await ctx.reply(f"🗑️ Убрал из очереди: **{removed.title}**")
+        self._persist_queue(0 if ctx.guild is None else ctx.guild.id, session)
+        await ctx.reply(f"🗑️ Убрал из очереди: **{removed.label()}**")
         await self.refresh_player_panel(ctx.guild.id if ctx.guild else 0)
 
     @commands.command(name="очистить", aliases=["clear"], brief="очистить очередь, текущий трек не трогать")
@@ -260,6 +272,7 @@ class VoiceFeature(Feature):
         if removed == 0:
             await ctx.reply("Очередь уже пуста.")
             return
+        self._persist_queue(0 if ctx.guild is None else ctx.guild.id, session)
         await ctx.reply(f"🧹 Очередь очищена, убрано треков: {removed}.")
         await self.refresh_player_panel(ctx.guild.id if ctx.guild else 0)
 
@@ -271,6 +284,7 @@ class VoiceFeature(Feature):
         if count < 2:
             await ctx.reply("В очереди меньше двух треков, перемешивать нечего.")
             return
+        self._persist_queue(0 if ctx.guild is None else ctx.guild.id, session)
         await ctx.reply(f"🔀 Очередь перемешана, треков: {count}.")
 
     @commands.command(name="сейчас", aliases=["now", "np"], brief="показать, что играет сейчас")
@@ -466,6 +480,7 @@ class VoiceFeature(Feature):
         session.queue.clear_all()
         session.radio = station
         session.announce_channel_id = ctx.channel.id
+        self._persist_queue(0 if ctx.guild is None else ctx.guild.id, session)
         await self._halt(voice)
         return voice
 
@@ -493,6 +508,7 @@ class VoiceFeature(Feature):
             session.generation += 1
             generation = session.generation
             session.queue.clear_all()
+            self._persist_queue(guild_id, session)
             for i, station in enumerate(stations):
                 session.radio = station
                 if i and status is not None:
@@ -595,7 +611,7 @@ class VoiceFeature(Feature):
         guild = self.bot.get_guild(guild_id)
         voice = None if guild is None else guild.voice_client
         if not _is_voice_client(voice):
-            session.queue.clear_all()
+            self._persist_queue(guild_id, session)
             await self.refresh_player_panel(guild_id)
             return
         async with session.lock:
@@ -619,6 +635,7 @@ class VoiceFeature(Feature):
         last_failure: str | None = None
         while True:
             nxt = session.queue.pop_next()
+            self._persist_queue(guild_id, session)
             if nxt is None:
                 return last_failure
             resolved = await self.services.media.resolve(MediaRequest(nxt.page_url, None))
@@ -632,10 +649,12 @@ class VoiceFeature(Feature):
             if session.queue.current is not nxt:
                 return "Запуск отменён."
             if failure is None:
-                session.queue.start(QueuedTrack(resolved.title, resolved.page_url))
+                session.queue.start(QueuedTrack(resolved.title, resolved.page_url, resolved.uploader or nxt.uploader))
+                self._persist_queue(guild_id, session)
                 return session.queue.current
             last_failure = failure
             logger.warning("Queued track did not start")
+            self._persist_queue(guild_id, session)
 
     async def _play_resolved(
         self,
@@ -696,8 +715,55 @@ class VoiceFeature(Feature):
         session = self._sessions.get(guild_id)
         if session is None:
             session = GuildPlayback()
+            current, upcoming = self.services.store.playback_queue(guild_id)
+            session.queue.current = current
+            session.queue.upcoming = upcoming
             self._sessions[guild_id] = session
         return session
+
+    def _persist_queue(self, guild_id: int, session: GuildPlayback) -> None:
+        if guild_id <= 0:
+            return
+        self.services.store.set_playback_queue(guild_id, session.queue.current, session.queue.upcoming)
+
+    async def _resume_saved_locked(
+        self,
+        guild_id: int,
+        voice: discord.VoiceClient,
+        session: GuildPlayback,
+    ) -> QueuedTrack | str | None:
+        if session.radio or _voice_busy(voice) or session.queue.is_idle():
+            return None
+        return await self._start_or_advance_locked(guild_id, voice, session)
+
+    async def _start_or_advance_locked(
+        self,
+        guild_id: int,
+        voice: discord.VoiceClient,
+        session: GuildPlayback,
+    ) -> QueuedTrack | str | None:
+        current = session.queue.current
+        if current is not None and not _voice_busy(voice):
+            resolved = await self.services.media.resolve(MediaRequest(current.page_url, None))
+            if session.queue.current is not current:
+                return "Запуск отменён."
+            if isinstance(resolved, str):
+                session.queue.current = None
+                self._persist_queue(guild_id, session)
+                started = await self._advance_locked(guild_id, voice, session)
+                return started if started is not None else resolved
+            failure = await self._play_resolved(voice, resolved, guild_id, session)
+            if session.queue.current is not current:
+                return "Запуск отменён."
+            if failure is None:
+                session.queue.start(QueuedTrack(resolved.title, resolved.page_url, resolved.uploader or current.uploader))
+                self._persist_queue(guild_id, session)
+                return session.queue.current
+            session.queue.current = None
+            self._persist_queue(guild_id, session)
+            started = await self._advance_locked(guild_id, voice, session)
+            return started if started is not None else failure
+        return await self._advance_locked(guild_id, voice, session)
 
     def pause_current(self, voice: Any) -> str:
         if not _is_voice_client(voice) or not voice.is_playing():
@@ -719,6 +785,7 @@ class VoiceFeature(Feature):
         session.generation += 1
         session.queue.clear_all()
         session.radio = None
+        self._persist_queue(guild_id, session)
         if _is_voice_client(voice) and _voice_busy(voice):
             voice.stop()
         self._arm_idle_guild(guild_id, session, voice)
@@ -732,12 +799,12 @@ class VoiceFeature(Feature):
             return "❌ Сейчас играет радио. Остановите его командой `!stop`."
         if session.queue.current is None and not _voice_busy(voice):
             return "❌ Сейчас ничего не играет."
-        skipped = session.queue.current.title if session.queue.current is not None else "трек"
+        skipped = session.queue.current.label() if session.queue.current is not None else "трек"
         session.generation += 1
         if _is_voice_client(voice) and _voice_busy(voice):
             voice.stop()
         if not _is_voice_client(voice):
-            session.queue.clear_all()
+            self._persist_queue(guild_id, session)
             return "❌ Я не подключен к голосовому каналу"
         async with session.lock:
             started = await self._advance_locked(guild_id, voice, session)
@@ -747,12 +814,14 @@ class VoiceFeature(Feature):
         if isinstance(started, str):
             self._arm_idle_guild(guild_id, session, voice)
             return f"❌ {started}"
-        return f"⏭️ Сейчас: **{started.title}**"
+        return f"⏭️ Сейчас: **{started.label()}**"
 
     def shuffle_current(self, guild_id: int) -> str:
-        count = self.session_for(guild_id).queue.shuffle_upcoming()
+        session = self.session_for(guild_id)
+        count = session.queue.shuffle_upcoming()
         if count < 2:
             return "В очереди меньше двух треков, перемешивать нечего."
+        self._persist_queue(guild_id, session)
         return f"🔀 Очередь перемешана, треков: {count}."
 
     def apply_volume(self, guild_id: int, percent: int) -> int:
@@ -860,7 +929,7 @@ def _with_volume(source: discord.AudioSource, percent: int) -> discord.AudioSour
 
 def _queued_reply(collected: CollectedTracks, added: int, dropped: int, queue: TrackQueue) -> str:
     if added == 1 and collected.truncated == 0 and dropped == 0:
-        title = collected.tracks[0].title
+        title = collected.tracks[0].label()
         return f"➕ Добавил в очередь: **{title}**. В очереди: {len(queue.upcoming)}."
     note = _collect_note(collected, added, dropped)
     prefix = f"➕ Добавил в очередь треков: {added}. В очереди: {len(queue.upcoming)}."
@@ -885,7 +954,7 @@ def _render_queue(session: GuildPlayback, page: int = 1) -> str:
         return "Очередь пуста."
     lines: list[str] = []
     if current is not None:
-        lines.append(f"Сейчас: **{current.title[:100]}**")
+        lines.append(f"Сейчас: **{current.label()[:100]}**")
     if not upcoming:
         lines.append("Дальше ничего нет.")
         return "\n".join(lines)
@@ -895,7 +964,7 @@ def _render_queue(session: GuildPlayback, page: int = 1) -> str:
     lines.append(f"Далее: {len(upcoming)}. Страница {page} из {pages}.")
     start = (page - 1) * QUEUE_PAGE_SIZE
     for index, track in enumerate(upcoming[start:start + QUEUE_PAGE_SIZE], start=start + 1):
-        lines.append(f"{index}. {track.title[:100]}")
+        lines.append(f"{index}. {track.label()[:100]}")
     if page < pages:
         lines.append(f"Дальше: `!очередь {page + 1}`")
     return "\n".join(lines)

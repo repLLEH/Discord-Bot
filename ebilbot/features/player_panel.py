@@ -285,8 +285,10 @@ def snapshot_for(store: Any, voice_cog: VoiceFeature, guild: Any) -> PlayerSnaps
     session = voice_cog.session_for(guild.id)
     voice = getattr(guild, "voice_client", None)
     title = None if session.queue.current is None else session.queue.current.title
+    uploader = "" if session.queue.current is None else session.queue.current.uploader
     if session.radio is not None:
         title = session.radio.name
+        uploader = ""
     return PlayerSnapshot(
         title=title,
         queued=len(session.queue.upcoming),
@@ -295,6 +297,7 @@ def snapshot_for(store: Any, voice_cog: VoiceFeature, guild: Any) -> PlayerSnaps
         playing=bool(getattr(voice, "is_playing", lambda: False)()),
         radio=session.radio is not None,
         opus=isinstance(getattr(voice, "source", None), discord.FFmpegOpusAudio),
+        uploader=uploader,
     )
 
 

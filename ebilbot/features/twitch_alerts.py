@@ -7,6 +7,7 @@ import discord
 from discord.ext import commands, tasks
 
 from ebilbot.command_guard import log_failure
+from ebilbot.domain.audit import parse_channel_id
 from ebilbot.domain.twitch import default_twitch_message, extract_channel_name
 from ebilbot.registry import registry, Feature
 from ebilbot.services import Services
@@ -43,10 +44,11 @@ class TwitchFeature(Feature):
     async def twitch_group(self, ctx: commands.Context[Any]) -> None:
         await ctx.reply(
             "Используйте `!twitch добавить <канал>`, `!twitch удалить <канал>`, "
-            "`!twitch список` или `!twitch сообщение <канал> <текст>`"
+            "`!twitch список`, `!twitch сообщение <канал> <текст>` "
+            "или `!twitch канал <канал> [#чат]`"
         )
 
-    @twitch_group.command(name="добавить", aliases=["add"], brief="подписаться на стрим (администраторы)")  # type: ignore[arg-type]
+    @twitch_group.command(name="добавить", aliases=["add"], brief="подписаться на стрим (админы)")  # type: ignore[arg-type]
     @commands.guild_only()
     @commands.has_permissions(administrator=True)
     async def twitch_add(self, ctx: commands.Context[Any], *, channel_input: str) -> None:
@@ -72,7 +74,7 @@ class TwitchFeature(Feature):
         )
         await ctx.reply(f"✅ Канал '{name}' добавлен для мониторинга!")
 
-    @twitch_group.command(name="удалить", aliases=["remove"], brief="отписаться от стрима (администраторы)")  # type: ignore[arg-type]
+    @twitch_group.command(name="удалить", aliases=["remove"], brief="отписаться от стрима (админы)")  # type: ignore[arg-type]
     @commands.guild_only()
     @commands.has_permissions(administrator=True)
     async def twitch_remove(self, ctx: commands.Context[Any], *, channel_input: str) -> None:
@@ -107,7 +109,7 @@ class TwitchFeature(Feature):
     @twitch_group.command(  # type: ignore[arg-type]
         name="сообщение",
         aliases=["message"],
-        brief="задать текст уведомления (администраторы)",
+        brief="задать текст уведомления (админы)",
     )
     @commands.guild_only()
     @commands.has_permissions(administrator=True)
@@ -120,6 +122,41 @@ class TwitchFeature(Feature):
             return
         if self.services.store.set_twitch_message(ctx.guild.id, name, text):
             await ctx.reply(f"✅ Сообщение для канала '{name}' обновлено!")
+            return
+        await ctx.reply(
+            f"❌ Канал '{name}' не найден в списке мониторинга. "
+            f"Сначала добавьте его командой `!twitch добавить https://twitch.tv/{name}`"
+        )
+
+    @twitch_group.command(  # type: ignore[arg-type]
+        name="канал",
+        aliases=["channel"],
+        brief="сменить чат уведомлений (админы)",
+    )
+    @commands.guild_only()
+    @commands.has_permissions(administrator=True)
+    async def twitch_channel(
+        self,
+        ctx: commands.Context[Any],
+        channel_input: str,
+        *,
+        target: str | None = None,
+    ) -> None:
+        assert ctx.guild is not None
+        name = extract_channel_name(channel_input)
+        if not name:
+            await ctx.reply("❌ Не удалось определить имя канала.")
+            return
+        if target is None:
+            channel_id = ctx.channel.id
+        else:
+            parsed = parse_channel_id(target)
+            if parsed is None:
+                await ctx.reply("Укажите канал упоминанием или числовым id. Без аргумента берётся текущий канал")
+                return
+            channel_id = parsed
+        if self.services.store.set_twitch_channel(ctx.guild.id, name, channel_id):
+            await ctx.reply(f"✅ Уведомления о стримах '{name}' будут писаться в <#{channel_id}>")
             return
         await ctx.reply(
             f"❌ Канал '{name}' не найден в списке мониторинга. "
