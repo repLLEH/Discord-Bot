@@ -14,6 +14,9 @@ class Station:
     emoji: str = "📻"
 
 
+# stream/air.radiorecord.ru:8102 currently times out from the VPS.
+RECORD_STREAM_URL = "http://radiorecord.hostingradio.ru/rr_main96.aacp"
+
 ROTATION: tuple[Station, ...] = (
     Station("dfm", "DFM", "http://dfm.hostingradio.ru/dfm96.aacp", "Танцевальная музыка", "💃"),
     Station(
@@ -23,7 +26,7 @@ ROTATION: tuple[Station, ...] = (
         "Популярная музыка",
         "🌟",
     ),
-    Station("record", "Radio Record", "http://air.radiorecord.ru:8102/rr_320", "Электронная музыка", "🔥"),
+    Station("record", "Radio Record", RECORD_STREAM_URL, "Электронная музыка", "🔥"),
 )
 
 SELECTABLE: tuple[Station, ...] = ROTATION + (
@@ -129,13 +132,13 @@ DFM = STATION_INDEX["dfm"]
 OPUS_RECORD = Station(
     "record-opus",
     "Radio Record",
-    "http://stream.radiorecord.ru:8102/rr_320",
+    RECORD_STREAM_URL,
     "Электронная музыка",
     "🔥",
 )
 
 TEST_STATIONS: tuple[Station, ...] = (
-    Station("t1", "Test Stream 1", "http://stream.radiorecord.ru:8102/rr_320", ""),
+    Station("t1", "Test Stream 1", RECORD_STREAM_URL, ""),
     Station("t2", "Test Stream 2", "http://icecast.vgtrk.cdnvideo.ru/mayakfm_mp3_192kbps", ""),
     Station("t3", "Test Stream 3", "http://pub0202.101.ru:8000/stream/air/aac/64/102", ""),
 )
@@ -190,7 +193,7 @@ DEBUG_VARIANTS: tuple[tuple[str, dict[str, str]], ...] = (
     ),
 )
 
-DEBUG_STREAM_URL = "http://stream.radiorecord.ru:8102/rr_320"
+DEBUG_STREAM_URL = RECORD_STREAM_URL
 DEBUG_WAIT_SECONDS = 5.0
 TEST_WAIT_SECONDS = 3.0
 

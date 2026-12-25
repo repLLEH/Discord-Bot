@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, TypeGuard
 import discord
 from discord.ext import commands
 
-from ebilbot.command_guard import log_failure, safe_reply
+from ebilbot.command_guard import log_failure, reply_or_send, safe_edit, safe_reply
 from ebilbot.domain.lavalink import UNAVAILABLE
 from ebilbot.domain.media import MediaRequest, parse_media_request
 from ebilbot.domain.queue import ALONE_DISCONNECT_SECONDS, IDLE_DISCONNECT_SECONDS, QUEUE_PAGE_SIZE, QueuedTrack, TrackQueue
@@ -207,43 +207,47 @@ class VoiceFeature(Feature):
         if voice is None or ctx.guild is None:
             return
         status = await ctx.send("🔄 Ищу аудио...")
-        collected = await self.services.media.collect(parsed)
-        if isinstance(collected, str):
-            await status.edit(content=f"❌ {collected}")
-            if not _voice_busy(voice) and self._session(ctx).queue.is_idle():
-                self._arm_idle(ctx, self._session(ctx))
-            return
-        session = self._session(ctx)
-        session.announce_channel_id = ctx.channel.id
-        async with session.lock:
-            if session.radio:
-                await self._halt(voice)
-                session.radio = None
-                session.queue.clear_all()
+        self._hold_progress(status)
+        try:
+            collected = await self.services.media.collect(parsed)
+            if isinstance(collected, str):
+                await safe_edit(status, content=f"❌ {collected}")
+                if not _voice_busy(voice) and self._session(ctx).queue.is_idle():
+                    self._arm_idle(ctx, self._session(ctx))
+                return
+            session = self._session(ctx)
+            session.announce_channel_id = ctx.channel.id
+            async with session.lock:
+                if session.radio:
+                    await self._halt(voice)
+                    session.radio = None
+                    session.queue.clear_all()
+                    self._persist_queue(ctx.guild.id, session)
+                busy = _voice_busy(voice)
+                added, dropped = session.queue.enqueue(collected.tracks)
                 self._persist_queue(ctx.guild.id, session)
-            busy = _voice_busy(voice)
-            added, dropped = session.queue.enqueue(collected.tracks)
-            self._persist_queue(ctx.guild.id, session)
-            if added == 0:
-                await status.edit(content="❌ Очередь заполнена, больше треков не добавляю.")
+                if added == 0:
+                    await safe_edit(status, content="❌ Очередь заполнена, больше треков не добавляю.")
+                    return
+                if busy:
+                    notice = _queued_reply(collected, added, dropped, session.queue)
+                    await self._show_panel(ctx, status, notice=notice)
+                    return
+                started = await self._start_or_advance_locked(ctx.guild.id, voice, session)
+            if started is None:
+                await safe_edit(status, content="❌ Не удалось начать ни один трек из этого запроса.")
+                self._arm_idle(ctx, session)
+                await self.refresh_player_panel(ctx.guild.id)
                 return
-            if busy:
-                notice = _queued_reply(collected, added, dropped, session.queue)
-                await self._show_panel(ctx, status, notice=notice)
+            if isinstance(started, str):
+                await safe_edit(status, content=f"❌ {started}")
+                self._arm_idle(ctx, session)
+                await self.refresh_player_panel(ctx.guild.id)
                 return
-            started = await self._start_or_advance_locked(ctx.guild.id, voice, session)
-        if started is None:
-            await status.edit(content="❌ Не удалось начать ни один трек из этого запроса.")
-            self._arm_idle(ctx, session)
-            await self.refresh_player_panel(ctx.guild.id)
-            return
-        if isinstance(started, str):
-            await status.edit(content=f"❌ {started}")
-            self._arm_idle(ctx, session)
-            await self.refresh_player_panel(ctx.guild.id)
-            return
-        extra = _collect_note(collected, added, dropped)
-        await self._show_panel(ctx, status, notice=extra)
+            extra = _collect_note(collected, added, dropped)
+            await self._show_panel(ctx, status, notice=extra)
+        finally:
+            self._release_progress(status)
 
     @commands.command(name="очередь", aliases=["queue"], brief="очередь [страница]")
     @commands.guild_only()
@@ -367,13 +371,17 @@ class VoiceFeature(Feature):
         if voice is None:
             return
         status = await ctx.send(f"🔄 Подключаюсь к **{stations[0].name}**...")
-        self._session(ctx).announce_channel_id = ctx.channel.id
-        error = await self.tune_radio(ctx.guild.id, voice, stations, status=status)
-        if error:
-            await status.edit(content=error)
-            await self.refresh_player_panel(ctx.guild.id)
-            return
-        await self._show_panel(ctx, status)
+        self._hold_progress(status)
+        try:
+            self._session(ctx).announce_channel_id = ctx.channel.id
+            error = await self.tune_radio(ctx.guild.id, voice, stations, status=status)
+            if error:
+                await safe_edit(status, content=error)
+                await self.refresh_player_panel(ctx.guild.id)
+                return
+            await self._show_panel(ctx, status)
+        finally:
+            self._release_progress(status)
 
     async def _show_panel(
         self, ctx: commands.Context[Any], status: discord.Message | None = None, *, notice: str | None = None
@@ -394,14 +402,18 @@ class VoiceFeature(Feature):
         else:
             embed.add_field(name="❌ Lavalink", value=UNAVAILABLE, inline=False)
         await self._halt(voice)
-        await ctx.send("🔄 Тестирую: **Lavalink**")
-        playing = await self._play_once(voice, DEBUG_STREAM_URL, {}, "Lavalink", opus=False)
-        await asyncio.sleep(DEBUG_WAIT_SECONDS)
-        if playing and voice_playing(voice):
-            embed.add_field(name="✅ Lavalink", value="Воспроизводится успешно", inline=False)
-        else:
-            embed.add_field(name="❌ Lavalink", value="Не воспроизводится", inline=False)
-        await ctx.reply(embed=embed)
+        progress = await ctx.send("🔄 Тестирую: **Lavalink**")
+        self._hold_progress(progress)
+        try:
+            playing = await self._play_once(voice, DEBUG_STREAM_URL, {}, "Lavalink", opus=False)
+            await asyncio.sleep(DEBUG_WAIT_SECONDS)
+            if playing and voice_playing(voice):
+                embed.add_field(name="✅ Lavalink", value="Воспроизводится успешно", inline=False)
+            else:
+                embed.add_field(name="❌ Lavalink", value="Не воспроизводится", inline=False)
+            await reply_or_send(ctx, embed=embed)
+        finally:
+            self._release_progress(progress)
         if not _voice_busy(voice):
             session = self._session(ctx)
             session.radio = None
@@ -432,7 +444,7 @@ class VoiceFeature(Feature):
                     value=f"Ошибка: {str(exc)[:100]}\n`{station.url}`",
                     inline=False,
                 )
-        await ctx.reply(embed=embed)
+        await reply_or_send(ctx, embed=embed)
         if not _voice_busy(voice):
             session = self._session(ctx)
             session.radio = None
@@ -520,7 +532,7 @@ class VoiceFeature(Feature):
             for i, station in enumerate(stations):
                 session.radio = station
                 if i and status is not None:
-                    await status.edit(content=f"🔄 Пробую **{station.name}**...")
+                    await safe_edit(status, content=f"🔄 Пробую **{station.name}**...")
                 await self._halt(voice)
                 if generation != session.generation:
                     return "Переключение отменено."
@@ -715,6 +727,16 @@ class VoiceFeature(Feature):
         except Exception as exc:
             log_failure("Media playback", exc)
             return f"Не удалось начать воспроизведение: {exc.__class__.__name__}"
+
+    def _hold_progress(self, message: Any) -> None:
+        hold = getattr(self.bot, "hold_cleanup", None)
+        if callable(hold):
+            hold(message)
+
+    def _release_progress(self, message: Any) -> None:
+        release = getattr(self.bot, "release_cleanup", None)
+        if callable(release):
+            release(message)
 
     def _session(self, ctx: commands.Context[Any]) -> GuildPlayback:
         guild_id = 0 if ctx.guild is None else ctx.guild.id

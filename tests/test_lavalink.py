@@ -31,6 +31,7 @@ def test_jvm_flags_match_the_start_script() -> None:
     assert "address: 127.0.0.1" in config
     assert "youtube: false" in config
     assert "http: true" in config
+    assert "equalizer: true" in config
     assert "nonAllocatingFrameBuffer: true" in config
     assert "youtube-plugin:1.18.2" in config
     gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")

@@ -80,6 +80,34 @@ async def test_sweep_respects_settings_and_permissions_at_deletion(harness: Any,
     channel.fetch_message.assert_not_awaited()
 
 
+async def test_sweep_keeps_a_command_that_is_still_running(harness: Any, monkeypatch: Any) -> None:
+    bot = harness.bot
+    cog = bot.get_cog("CommandCleanupFeature")
+    channel = Mock(spec=discord.TextChannel, id=2)
+    guild = Mock(id=1)
+    guild.get_channel_or_thread.return_value = channel
+    monkeypatch.setattr(bot, "get_guild", lambda _: guild)
+    message = SimpleNamespace(
+        id=21, author=SimpleNamespace(bot=False), content="!radio_debug",
+        pinned=False, edited_at=None, delete=AsyncMock(),
+    )
+    channel.fetch_message.return_value = message
+    ctx = SimpleNamespace(guild=guild, interaction=None, message=message)
+    await cog.on_command(ctx)
+    cog.pending.add((1, 2, 21))
+    await cog.sweep()
+    message.delete.assert_not_awaited()
+    assert (1, 2, 21) in cog.pending
+    await cog.on_command_completion(
+        SimpleNamespace(
+            guild=guild, interaction=None, author=message.author, channel=channel,
+            command=bot.get_command("radio_debug"), message=message,
+        )
+    )
+    await cog.sweep()
+    message.delete.assert_awaited_once()
+
+
 async def test_player_and_video_bypass_reply_cleanup(harness: Any) -> None:
     bot = harness.bot
     reply = SimpleNamespace(guild=Mock(id=1), channel=Mock(id=2), components=[object()], content="")
@@ -90,6 +118,10 @@ async def test_player_and_video_bypass_reply_cleanup(harness: Any) -> None:
     assert not bot._cleanup_tasks
     reply.content = "Обычный ответ"
     bot._schedule_cleanup(reply)
+    assert len(bot._cleanup_tasks) == 1
+    held = SimpleNamespace(id=44, guild=Mock(id=1), channel=Mock(id=2), components=[], content="🔄 Ищу аудио...")
+    bot.hold_cleanup(held)
+    bot._schedule_cleanup(held)
     assert len(bot._cleanup_tasks) == 1
     await bot.close()
     assert not bot._cleanup_tasks
