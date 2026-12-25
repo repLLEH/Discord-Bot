@@ -10,7 +10,7 @@
 - Токен приложения Discord и включённые intents **Message Content** и **Server Members** в [портале разработчика](https://discord.com/developers/applications). Второй нужен журналу: без него Discord не присылает вход, выход и смену ника или ролей
 - Для `!погода` — доступ по HTTPS к [Open-Meteo](https://open-meteo.com/). Ключ API не нужен
 - Для `!twitch` — `TWITCH_CLIENT_ID` и `TWITCH_CLIENT_SECRET` приложения на [dev.twitch.tv](https://dev.twitch.tv/console)
-- Для радио и `!play` — отдельный процесс Lavalink 4.3.0 и Java 17 или новее. Бот ходит к нему на `127.0.0.1:2333`. На VPS выкладка ставит JRE 21 в каталог бота `.java/`, если Java 17+ ещё нет. Куча JVM ограничена `-Xmx192m`, служба `ebilbot-lavalink` — `MemoryMax=384M` (2 ГиБ RAM и 3 ГиБ swap)
+- Для радио и `!play` — отдельный процесс Lavalink 4.3.0 и Java 17 или новее. Бот ходит к нему на `127.0.0.1:2333`. На VPS выкладка ставит JRE 21 в каталог бота `.java/`, если Java 17+ ещё нет. Куча JVM ограничена `-Xmx384m`, служба `ebilbot-lavalink` — `MemoryMax=768M` (2 ГиБ RAM и 3 ГиБ swap). Если unit Lavalink поставить нельзя, процесс поднимает `deploy/lavalink/ensure-running.sh`, а cron проверяет его раз в минуту
 - Для ссылок и поиска YouTube: пакет `yt-dlp[default]` из `requirements.txt` (в нём скрипты `yt-dlp-ejs`), Deno 2.3 или новее в `PATH` процесса, исходящий HTTPS. На VPS Deno ставит выкладка в каталог бота `.deno/bin`. Домашний Deno служба не видит: у unit включены `ProtectHome` и свой `PATH`. С адреса датацентра YouTube часто отвечает «Sign in to confirm you’re not a bot». Тогда на сервер кладут Netscape-файл cookies экспортированной сессии браузера и путь в `YOUTUBE_COOKIES`. Файл не коммитят и не присылают в чат. Без cookies поиск по названию может уйти на SoundCloud. Само воспроизведение страницы делает Lavalink и плагин YouTube
 
 При приглашении выберите `bot` и `applications.commands` (для `/votemute`). Основные права: View Channels, Send Messages, Embed Links, Read Message History, Add Reactions, Connect, Speak. В ветках также нужно Send Messages in Threads.
@@ -83,7 +83,7 @@ systemctl enable ebilbot-lavalink ebilbot
 systemctl start ebilbot-lavalink ebilbot
 ```
 
-На VPS те же заглушки подставляет `.github/workflows/deploy.yml` и сам ставит unit бота. Если sudoers ещё не разрешает unit Lavalink, выкладка запускает Lavalink от пользователя бота. Подготовка сервера и секреты SSH — в [docs/deploy.md](docs/deploy.md).
+На VPS те же заглушки подставляет `.github/workflows/deploy.yml` и сам ставит unit бота. Если sudoers ещё не разрешает unit Lavalink, выкладка запускает Lavalink от пользователя бота через `ensure-running.sh`, а cron поднимает процесс снова, если SSH-сессия его закрыла. Подготовка сервера и секреты SSH — в [docs/deploy.md](docs/deploy.md).
 
 Журнал: `journalctl -u ebilbot -e`. Сбой любой команды пишется туда (`Command <имя> failed: <тип>` и traceback). В чат уходит фраза об ошибке и короткая причина: тип исключения и очищенный текст, без URL и без секретов. Если перезапуски упёрлись в лимит (`result resources`, «Start request repeated too quickly»), сброс: `systemctl reset-failed ebilbot`.
 

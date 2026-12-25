@@ -191,8 +191,8 @@ def test_apply_keeps_state_and_renders_unit(tmp_path: Path) -> None:
     lavalink = (app / "deploy" / "ebilbot-lavalink.service.rendered").read_text(encoding="utf-8")
     assert f"WorkingDirectory={app}" in rendered
     assert "server-secret-value" not in rendered
-    assert "MemoryMax=384M" in lavalink
-    assert "-Xmx192m" in (ROOT / "deploy" / "lavalink" / "start.sh").read_text(encoding="utf-8")
+    assert "MemoryMax=768M" in lavalink
+    assert "-Xmx384m" in (ROOT / "deploy" / "lavalink" / "start.sh").read_text(encoding="utf-8")
     env_text = (app / ".env").read_text(encoding="utf-8")
     assert "LAVALINK_PASSWORD=" in env_text
     assert "server-secret-value" not in env_text.split("LAVALINK_PASSWORD=", 1)[-1]
@@ -374,6 +374,8 @@ def test_deploy_workflow_stays_off_pull_requests_and_bot_secrets() -> None:
     assert "start_user_lavalink" in remote
     assert "sudo cannot install ebilbot-lavalink.service" in remote
     assert "wait_lavalink" in remote
+    assert "ensure-running.sh" in remote
+    assert "* * * * *" in remote
 
 
 @pytest.mark.parametrize(

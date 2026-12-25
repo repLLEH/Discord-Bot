@@ -44,12 +44,14 @@ class EbilBot(commands.Bot):
         self.settings = settings
         self.services: Services | None = None
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
+        self._lavalink_task: asyncio.Task[None] | None = None
 
     async def setup_hook(self) -> None:
         session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20), cookie_jar=aiohttp.DummyCookieJar())
         self.services = build_services(self.settings, AiohttpHttpClient(session))
         _warn_if_voice_crypto_is_incompatible()
         await self._connect_lavalink()
+        self._start_lavalink_watch()
         await self.load_features()
         try:
             await self.tree.sync()
@@ -77,6 +79,28 @@ class EbilBot(commands.Bot):
                 await asyncio.sleep(2)
         logger.error("Could not connect to Lavalink: %s", last_error)
 
+    def _start_lavalink_watch(self) -> None:
+        if self.services is None or not self.settings.enable_background_tasks:
+            return
+        if self._lavalink_task is None or self._lavalink_task.done():
+            self._lavalink_task = asyncio.create_task(self._watch_lavalink())
+
+    async def _watch_lavalink(self) -> None:
+        while True:
+            await asyncio.sleep(5)
+            if self.services is None or not self.settings.lavalink_password:
+                continue
+            audio = self.services.audio
+            if audio.ready():
+                continue
+            connect = getattr(audio, "connect", None)
+            if not callable(connect):
+                continue
+            try:
+                await connect(self)
+            except Exception as exc:
+                logger.warning("Lavalink reconnect failed: %s", type(exc).__name__)
+
     async def load_features(self) -> None:
         if self.services is None:
             raise RuntimeError("Services are not attached")
@@ -89,6 +113,9 @@ class EbilBot(commands.Bot):
                 task.cancel()
             if self._cleanup_tasks:
                 await asyncio.gather(*self._cleanup_tasks, return_exceptions=True)
+            if self._lavalink_task is not None:
+                self._lavalink_task.cancel()
+                await asyncio.gather(self._lavalink_task, return_exceptions=True)
             if self.services is not None:
                 await self.services.audio.close()
                 await self.services.http.close()

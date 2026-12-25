@@ -9,13 +9,15 @@ from ebilbot.domain.player import clamp_volume
 # One guild, a handful of listeners. Heap stays well below the 2 GiB VPS.
 LAVALINK_VERSION = "4.3.0"
 YOUTUBE_PLUGIN_VERSION = "1.18.2"
-JVM_XMS = "32m"
-JVM_XMX = "192m"
-JVM_METASPACE = "80m"
-JVM_DIRECT = "48m"
-SYSTEMD_MEMORY_MAX = "384M"
-SYSTEMD_MEMORY_HIGH = "320M"
-BOT_MEMORY_MAX = "256M"
+JVM_XMS = "64m"
+JVM_XMX = "384m"
+JVM_METASPACE = "128m"
+JVM_DIRECT = "96m"
+JVM_CODE_CACHE = "96m"
+JVM_STACK = "1m"
+SYSTEMD_MEMORY_MAX = "768M"
+SYSTEMD_MEMORY_HIGH = "640M"
+BOT_MEMORY_MAX = "384M"
 
 UNAVAILABLE = "Аудиосервер Lavalink недоступен. Проверьте службу ebilbot-lavalink."
 LOAD_FAILED = "Не удалось получить аудио по этому запросу."
@@ -31,8 +33,8 @@ def jvm_flags() -> tuple[str, ...]:
         f"-XX:MaxMetaspaceSize={JVM_METASPACE}",
         f"-XX:MaxDirectMemorySize={JVM_DIRECT}",
         "-XX:+UseSerialGC",
-        "-XX:ReservedCodeCacheSize=48m",
-        "-Xss256k",
+        f"-XX:ReservedCodeCacheSize={JVM_CODE_CACHE}",
+        f"-Xss{JVM_STACK}",
         "-XX:+ExitOnOutOfMemoryError",
     )
 

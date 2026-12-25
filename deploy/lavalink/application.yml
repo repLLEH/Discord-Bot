@@ -45,8 +45,8 @@ lavalink:
       channelMix: false
       lowPass: false
     nonAllocatingFrameBuffer: true
-    bufferDurationMs: 200
-    frameBufferDurationMs: 2000
+    bufferDurationMs: 400
+    frameBufferDurationMs: 5000
     opusEncodingQuality: 5
     resamplingQuality: LOW
     trackStuckThresholdMs: 10000
@@ -57,9 +57,9 @@ lavalink:
     soundcloudSearchEnabled: true
     gc-warnings: true
     timeouts:
-      connectTimeoutMs: 3000
-      connectionRequestTimeoutMs: 3000
-      socketTimeoutMs: 10000
+      connectTimeoutMs: 10000
+      connectionRequestTimeoutMs: 10000
+      socketTimeoutMs: 15000
 
 metrics:
   prometheus:

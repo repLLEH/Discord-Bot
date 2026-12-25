@@ -51,14 +51,33 @@ class LavalinkAudio:
         except ImportError:
             return False
         nodes = getattr(wavelink.Pool, "nodes", {})
-        return bool(nodes)
+        if not nodes:
+            return False
+        connected = getattr(getattr(wavelink, "NodeStatus", None), "CONNECTED", None)
+        for node in nodes.values():
+            status = getattr(node, "status", None)
+            if connected is None or status == connected:
+                return True
+        return False
 
     async def connect(self, client: Any) -> None:
         import wavelink
 
+        if self.ready():
+            return
+        if self._connected:
+            reconnect = getattr(wavelink.Pool, "reconnect", None)
+            if callable(reconnect):
+                await reconnect()
+                if self.ready():
+                    logger.info("Reconnected to Lavalink at %s", self.uri())
+                    return
         node = wavelink.Node(uri=self.uri(), password=self.password)
         await wavelink.Pool.connect(nodes=[node], client=client, cache_capacity=32)
         self._connected = True
+        if not self.ready():
+            self._connected = False
+            raise RuntimeError("Lavalink node is not connected")
         logger.info("Connected to Lavalink at %s", self.uri())
 
     async def load(self, identifier: str) -> LoadedTrack | str:

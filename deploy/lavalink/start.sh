@@ -6,11 +6,28 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 ENV_FILE="${LAVALINK_ENV_FILE:-$ROOT/.env}"
 WORKDIR="${LAVALINK_DIR:-$ROOT/lavalink}"
 
-if [[ -f "$ENV_FILE" ]]; then
-  set -a
-  # shellcheck disable=SC1090
-  source "$ENV_FILE"
-  set +a
+read_env_value() {
+  local key="$1"
+  local file="$2"
+  python3 - "$file" "$key" <<'PY'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+wanted = sys.argv[2]
+if not path.is_file():
+    raise SystemExit(0)
+for line in path.read_text(encoding="utf-8").splitlines():
+    if not line or line.startswith("#") or "=" not in line:
+        continue
+    name, value = line.split("=", 1)
+    if name == wanted:
+        print(value.strip().strip("'\""))
+        break
+PY
+}
+
+if [[ -z "${LAVALINK_PASSWORD:-}" ]]; then
+  LAVALINK_PASSWORD=$(read_env_value LAVALINK_PASSWORD "$ENV_FILE")
 fi
 
 if [[ -z "${LAVALINK_PASSWORD:-}" ]]; then
@@ -20,6 +37,9 @@ fi
 
 export LAVALINK_SERVER_PASSWORD="$LAVALINK_PASSWORD"
 mkdir -p "$WORKDIR/plugins" "$WORKDIR/logs"
+if [[ -f "$ROOT/deploy/lavalink/application.yml" ]]; then
+  cp "$ROOT/deploy/lavalink/application.yml" "$WORKDIR/application.yml"
+fi
 cd "$WORKDIR"
 
 if [[ -z "${JAVA_BIN:-}" ]]; then
@@ -49,12 +69,12 @@ if (( java_major < 17 )); then
   exit 1
 fi
 exec "$JAVA_BIN" \
-  -Xms32m \
-  -Xmx192m \
-  -XX:MaxMetaspaceSize=80m \
-  -XX:MaxDirectMemorySize=48m \
+  -Xms64m \
+  -Xmx384m \
+  -XX:MaxMetaspaceSize=128m \
+  -XX:MaxDirectMemorySize=96m \
   -XX:+UseSerialGC \
-  -XX:ReservedCodeCacheSize=48m \
-  -Xss256k \
+  -XX:ReservedCodeCacheSize=96m \
+  -Xss1m \
   -XX:+ExitOnOutOfMemoryError \
   -jar "$WORKDIR/Lavalink.jar"

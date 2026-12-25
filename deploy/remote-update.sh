@@ -411,15 +411,9 @@ stop_user_lavalink() {
 }
 
 start_user_lavalink() {
-  local pidfile="$APP_DIR/lavalink/lavalink.pid"
   mkdir -p "$APP_DIR/lavalink/logs"
   stop_user_lavalink
-  if command -v setsid >/dev/null 2>&1; then
-    setsid "$APP_DIR/deploy/lavalink/start.sh" </dev/null >>"$APP_DIR/lavalink/logs/lavalink.out" 2>&1 &
-  else
-    nohup "$APP_DIR/deploy/lavalink/start.sh" </dev/null >>"$APP_DIR/lavalink/logs/lavalink.out" 2>&1 &
-  fi
-  echo $! > "$pidfile"
+  "$APP_DIR/deploy/lavalink/ensure-running.sh"
 }
 
 wait_lavalink() {
@@ -439,26 +433,27 @@ wait_lavalink() {
   die "Lavalink did not become ready on ${host}:${port}"
 }
 
-lavalink_cron_line() {
-  printf '%s\n' "@reboot $APP_DIR/deploy/lavalink/start.sh >>$APP_DIR/lavalink/logs/lavalink.out 2>&1"
+lavalink_cron_lines() {
+  printf '%s\n' "@reboot $APP_DIR/deploy/lavalink/ensure-running.sh"
+  printf '%s\n' "* * * * * $APP_DIR/deploy/lavalink/ensure-running.sh"
 }
 
 clear_lavalink_cron() {
   command -v crontab >/dev/null 2>&1 || return 0
   local current
   current=$(crontab -l 2>/dev/null || true)
-  printf '%s\n' "$current" | grep -Fv "$APP_DIR/deploy/lavalink/start.sh" | crontab - || true
+  printf '%s\n' "$current" | grep -Fv "$APP_DIR/deploy/lavalink/" | crontab - || true
 }
 
 ensure_lavalink_cron() {
   command -v crontab >/dev/null 2>&1 || return 0
   local current line
-  line=$(lavalink_cron_line)
   current=$(crontab -l 2>/dev/null || true)
-  if printf '%s\n' "$current" | grep -Fxq "$line"; then
-    return 0
-  fi
-  printf '%s\n%s\n' "$current" "$line" | crontab -
+  current=$(printf '%s\n' "$current" | grep -Fv "$APP_DIR/deploy/lavalink/" || true)
+  while IFS= read -r line; do
+    current=$(printf '%s\n%s\n' "$current" "$line")
+  done < <(lavalink_cron_lines)
+  printf '%s\n' "$current" | crontab -
 }
 
 install_service() {

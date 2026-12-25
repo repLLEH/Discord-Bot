@@ -39,6 +39,10 @@ def test_jvm_flags_match_the_start_script() -> None:
     assert (ROOT / "deploy" / "lavalink" / "start.sh").is_file()
     assert "$ROOT/.java/bin/java" in script
     assert "@APP_DIR@/.java/bin" in unit
+    assert "-Xss1m" in script
+    ensure = (ROOT / "deploy" / "lavalink" / "ensure-running.sh").read_text(encoding="utf-8")
+    assert "start.sh" in ensure
+    assert "/version" in ensure
 
 
 def test_load_failure_reason_hides_raw_details() -> None:

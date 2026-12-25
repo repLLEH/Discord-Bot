@@ -84,8 +84,8 @@ def test_channel_settings_persist(tmp_path: Any) -> None:
 def test_lavalink_jvm_budget_stays_low() -> None:
     flags = " ".join(jvm_flags())
     assert f"-Xmx{JVM_XMX}" in flags
-    assert JVM_XMX == "192m"
-    assert SYSTEMD_MEMORY_MAX == "384M"
+    assert JVM_XMX == "384m"
+    assert SYSTEMD_MEMORY_MAX == "768M"
     assert "-XX:+UseSerialGC" in flags
 
 

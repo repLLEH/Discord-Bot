@@ -30,7 +30,7 @@ ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=@APP_DIR@/data
 UMask=0077
-MemoryMax=256M
+MemoryMax=384M
 
 [Install]
 WantedBy=multi-user.target

@@ -26,10 +26,10 @@ ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=@APP_DIR@/lavalink
 UMask=0077
-# 2 ГиБ RAM и 3 ГиБ swap: куча JVM 192 МиБ, процесс не выше 384 МиБ.
-MemoryHigh=320M
-MemoryMax=384M
-TasksMax=64
+# 2 ГиБ RAM и 3 ГиБ swap: куча JVM 384 МиБ, процесс не выше 768 МиБ.
+MemoryHigh=640M
+MemoryMax=768M
+TasksMax=128
 
 [Install]
 WantedBy=multi-user.target
