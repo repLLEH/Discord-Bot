@@ -16,6 +16,12 @@ plugins:
       - WEB
       - WEBEMBEDDED
       - TV
+    # LocalSignatureCipherManager in 1.18.2 cannot parse current player scripts
+    # ("Must find sig function"). yt-cipher solves the signature remotely.
+    # Netscape cookies stay with yt-dlp search; this plugin does not read them.
+    remoteCipher:
+      url: "https://cipher.kikkia.dev/"
+      userAgent: "ebilbot"
 
 lavalink:
   plugins:
