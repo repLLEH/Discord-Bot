@@ -1,5 +1,4 @@
 from datetime import datetime
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -18,28 +17,15 @@ def test_settings_repr_hides_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DISCORD_TOKEN", "super-secret-token")
     monkeypatch.setenv("TWITCH_CLIENT_SECRET", "twitch-secret")
     monkeypatch.setenv("TIMEZONE", "Europe/Minsk")
-    monkeypatch.setenv("YOUTUBE_COOKIES", "/opt/ebilbot/youtube-cookies.txt")
     monkeypatch.setenv("LAVALINK_PASSWORD", "lavalink-secret")
     settings = Settings.from_env()
     text = repr(settings)
     assert "super-secret-token" not in text
     assert "twitch-secret" not in text
-    assert "youtube-cookies.txt" not in text
     assert "lavalink-secret" not in text
     assert settings.lavalink_password == "lavalink-secret"
     assert settings.discord_token == "super-secret-token"
     assert settings.timezone == "Europe/Minsk"
-    assert settings.youtube_cookies is not None
-    assert settings.youtube_cookies.name == "youtube-cookies.txt"
-
-
-def test_settings_use_default_cookie_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("YOUTUBE_COOKIES", raising=False)
-    monkeypatch.chdir(tmp_path)
-    cookie = tmp_path / "youtube-cookies.txt"
-    cookie.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
-    settings = Settings.from_env()
-    assert settings.youtube_cookies == Path("youtube-cookies.txt")
 
 
 def test_settings_reject_unknown_timezone(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -9,7 +9,7 @@ import pytest
 
 from ebilbot.domain.media import MediaRequest
 from ebilbot.domain.queue import MAX_QUEUE_TRACKS, QueuedTrack, TrackQueue
-from ebilbot.integrations.media import CollectedTracks, ResolvedTrack, tracks_from_playlist_info
+from ebilbot.integrations.media import CollectedTracks, ResolvedTrack, tracks_from_lookup
 from tests.fakes import FakeCtx, FakeGuild, FakeVoice
 
 
@@ -37,8 +37,14 @@ def test_queue_enqueue_skip_remove_and_cap() -> None:
 
 
 async def test_large_playlist_queue_pages(harness: Any) -> None:
-    entries = [{"title": str(i), "webpage_url": f"https://soundcloud.com/music/track-{i}"} for i in range(1001)]
-    tracks, dropped = tracks_from_playlist_info({"entries": entries})
+    found = [
+        type("Track", (), {"title": str(i), "author": "", "uri": f"https://soundcloud.com/music/track-{i}"})()
+        for i in range(1001)
+    ]
+    collected = tracks_from_lookup(found, first_only=False)
+    assert not isinstance(collected, str)
+    tracks = list(collected.tracks)
+    dropped = collected.truncated
     assert len(tracks) == MAX_QUEUE_TRACKS == 1000
     assert dropped == 1
     cog = harness.bot.get_cog("VoiceFeature")
@@ -56,6 +62,7 @@ async def test_large_playlist_queue_pages(harness: Any) -> None:
 class FakeMedia:
     def __init__(self, tracks: list[QueuedTrack]) -> None:
         self.tracks = tracks
+        self.resolved: list[str] = []
 
     async def collect(self, request: MediaRequest) -> CollectedTracks | str:
         del request
@@ -63,9 +70,11 @@ class FakeMedia:
 
     async def resolve(self, request: MediaRequest) -> ResolvedTrack | str:
         url = request.url or ""
+        self.resolved.append(url)
         for track in self.tracks:
             if track.page_url == url:
-                return ResolvedTrack(track.title, "", track.page_url, track.uploader)
+                stream = "https://strm.yandex.net/get-mp3/abc" if "yandex" in url else ""
+                return ResolvedTrack(track.title, stream, track.page_url, track.uploader)
         return "Не удалось получить аудио по этому запросу."
 
 
@@ -139,17 +148,82 @@ async def test_stop_during_lookup_cannot_restart_queue(harness: Any) -> None:
     cog = harness.bot.get_cog("VoiceFeature")
     session = cog.session_for(7)
     voice = FakeVoice()
-    track = QueuedTrack("Стоп", "https://www.youtube.com/watch?v=abc123def45")
+    track = QueuedTrack("Стоп", "https://music.yandex.ru/track/12345")
     session.queue.enqueue([track])
     media = FakeMedia([track])
+    harness.bot.services.media = media
+    original = harness.bot.services.audio.load
 
-    async def resolve(request: Any) -> Any:
+    async def load(identifier: str) -> Any:
         await cog.stop_current(7, voice)
-        return await media.resolve(request)
+        return await original(identifier)
 
-    harness.bot.services.media.resolve = resolve
+    harness.bot.services.audio.load = load
     assert await cog._advance_locked(7, voice, session) == "Запуск отменён."
     assert session.queue.is_idle() and not voice.is_playing()
+    await cog.cog_unload()
+
+
+async def test_yandex_advance_plays_saved_url_without_resolve(harness: Any) -> None:
+    cog = harness.bot.get_cog("VoiceFeature")
+    session = cog.session_for(7)
+    voice = FakeVoice()
+    track = QueuedTrack("Яндекс", "https://music.yandex.ru/track/12345")
+    session.queue.enqueue([track])
+    media = FakeMedia([track])
+    harness.bot.services.media = media
+    started = await cog._advance_locked(7, voice, session)
+    assert isinstance(started, QueuedTrack)
+    assert started.page_url == track.page_url
+    assert media.resolved == []
+    assert harness.bot.services.audio.loaded == [track.page_url]
+    await cog.cog_unload()
+
+
+async def test_youtube_advance_plays_saved_url_without_ytdlp(harness: Any) -> None:
+    cog = harness.bot.get_cog("VoiceFeature")
+    session = cog.session_for(7)
+    voice = FakeVoice()
+    track = QueuedTrack("Дальше", "https://www.youtube.com/watch?v=twotwotwotwo")
+    session.queue.enqueue([track])
+    media = FakeMedia([track])
+    harness.bot.services.media = media
+    started = await cog._advance_locked(7, voice, session)
+    assert isinstance(started, QueuedTrack)
+    assert started.page_url == track.page_url
+    assert media.resolved == []
+    assert harness.bot.services.audio.loaded == [track.page_url]
+    await cog.cog_unload()
+
+
+async def test_failed_queue_steps_persist_once(harness: Any) -> None:
+    cog = harness.bot.get_cog("VoiceFeature")
+    session = cog.session_for(11)
+    voice = FakeVoice()
+    tracks = [
+        QueuedTrack("A", "https://www.youtube.com/watch?v=aaaaaaaaaaa"),
+        QueuedTrack("B", "https://www.youtube.com/watch?v=bbbbbbbbbbb"),
+        QueuedTrack("C", "https://www.youtube.com/watch?v=ccccccccccc"),
+    ]
+    session.queue.enqueue(tracks)
+    harness.bot.services.media = FakeMedia(tracks)
+    saves = {"count": 0}
+    original = harness.bot.services.store.save
+
+    def counted() -> None:
+        saves["count"] += 1
+        original()
+
+    harness.bot.services.store.save = counted  # type: ignore[method-assign]
+
+    async def always_fail(identifier: str) -> Any:
+        harness.bot.services.audio.loaded.append(identifier)
+        return "Не удалось получить аудио по этому запросу."
+
+    harness.bot.services.audio.load = always_fail
+    result = await cog._advance_locked(11, voice, session)
+    assert isinstance(result, str)
+    assert saves["count"] == 1
     await cog.cog_unload()
 
 

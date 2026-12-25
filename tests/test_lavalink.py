@@ -34,6 +34,10 @@ def test_jvm_flags_match_the_start_script() -> None:
     assert "equalizer: true" in config
     assert "nonAllocatingFrameBuffer: true" in config
     assert "youtube-plugin:1.18.2" in config
+    assert "lavasrc-plugin:4.8.3" in config
+    assert "yandexmusic: true" in config
+    assert "ytdlp: false" in config
+    assert "allowDirectPlaylistIds: true" in config
     assert "remoteCipher:" in config
     assert "https://cipher.kikkia.dev/" in config
     assert "oauth:" not in config
@@ -53,7 +57,7 @@ def test_jvm_flags_match_the_start_script() -> None:
 def test_load_failure_reason_hides_raw_details() -> None:
     youtube = load_failure_reason({"message": "Sign in to confirm you’re not a bot"}, youtube=True)
     assert "не бот" in youtube
-    assert "YOUTUBE_COOKIES" in youtube
+    assert "cipher.kikkia.dev" in youtube
     drm = load_failure_reason({"message": "This video is DRM protected"})
     assert "DRM" in drm
     assert load_failure_reason({}) == LOAD_FAILED

@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from ebilbot.domain.lavalink import LOAD_FAILED, UNAVAILABLE, first_playable, load_failure_reason, player_volume
+from ebilbot.domain.lavalink import LOAD_FAILED, NO_MATCHES, UNAVAILABLE, first_playable, load_failure_reason, player_volume
 from ebilbot.integrations.playback import voice_set_volume
 
 logger = logging.getLogger(__name__)
@@ -23,6 +23,8 @@ class LoadedTrack:
 
 class AudioEngine(Protocol):
     def ready(self) -> bool: ...
+
+    async def lookup(self, identifier: str) -> object: ...
 
     async def load(self, identifier: str) -> LoadedTrack | str: ...
 
@@ -80,17 +82,25 @@ class LavalinkAudio:
             raise RuntimeError("Lavalink node is not connected")
         logger.info("Connected to Lavalink at %s", self.uri())
 
-    async def load(self, identifier: str) -> LoadedTrack | str:
+    async def lookup(self, identifier: str) -> object:
         if not self.ready():
             return UNAVAILABLE
         import wavelink
 
-        youtube = "youtu" in identifier
+        youtube = "youtu" in identifier or identifier.startswith("ytsearch")
         try:
-            found = await wavelink.Playable.search(identifier)
+            found = await wavelink.Playable.search(identifier, source=None)
         except Exception as exc:
-            logger.warning("Lavalink load failed: %s", type(exc).__name__)
+            logger.warning("Lavalink lookup failed: %s", type(exc).__name__)
             return load_failure_reason({"message": str(exc)}, youtube=youtube)
+        if found is None:
+            return NO_MATCHES
+        return found
+
+    async def load(self, identifier: str) -> LoadedTrack | str:
+        found = await self.lookup(identifier)
+        if isinstance(found, str):
+            return found
         picked = first_playable(found)
         if isinstance(picked, str):
             return picked
@@ -129,6 +139,10 @@ class UnavailableAudio:
 
     def ready(self) -> bool:
         return False
+
+    async def lookup(self, identifier: str) -> object:
+        del identifier
+        return UNAVAILABLE
 
     async def load(self, identifier: str) -> LoadedTrack | str:
         del identifier

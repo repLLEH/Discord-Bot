@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
-import io
 import logging
 
 import discord
 from discord.ext import commands
 
-from ebilbot.domain.social_links import SOCIAL_REPLY_PREFIX, SocialLink, first_social_link
-from ebilbot.integrations.social_links import download_video
+from ebilbot.domain.social_links import SOCIAL_REPLY_PREFIX, first_social_link
 from ebilbot.registry import Feature, registry
 from ebilbot.services import Services
 
@@ -19,10 +16,6 @@ logger = logging.getLogger(__name__)
 
 @registry.feature
 class SocialLinksFeature(Feature):
-    def __init__(self, bot: commands.Bot, services: Services) -> None:
-        super().__init__(bot, services)
-        self._slots = asyncio.Semaphore(2)
-
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
         guild, channel = message.guild, message.channel
@@ -48,31 +41,9 @@ class SocialLinksFeature(Feature):
             can_send = permissions.send_messages
         if not can_send or not permissions.read_message_history:
             return
-
-        # Keep the slot through upload; never queue downloads or hold unbounded buffers.
-        if permissions.attach_files and not self._slots.locked():
-            async with self._slots:
-                video = await download_video(self.services.http, link, guild.filesize_limit)
-                if video and await _reply_with_video(message, link, video):
-                    return
         try:
             await message.reply(
                 SOCIAL_REPLY_PREFIX + link.embed, allowed_mentions=discord.AllowedMentions.none(), mention_author=False,
             )
         except (discord.HTTPException, OSError):
             logger.debug("Could not send a social link reply")
-
-
-async def _reply_with_video(message: discord.Message, link: SocialLink, video: bytes) -> bool:
-    try:
-        async with asyncio.timeout(20):
-            await message.reply(
-                f"{SOCIAL_REPLY_PREFIX}<{link.embed}>",  # Suppress a second player next to the file.
-                file=discord.File(io.BytesIO(video), filename="video.mp4"),
-                allowed_mentions=discord.AllowedMentions.none(),
-                mention_author=False,
-            )
-        return True
-    except (discord.HTTPException, OSError):
-        logger.debug("Video upload failed; trying link only")
-        return False

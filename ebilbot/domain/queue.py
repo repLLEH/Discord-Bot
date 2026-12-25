@@ -1,4 +1,4 @@
-"""In-memory playback queue rules. Discord and yt-dlp stay outside this module."""
+"""In-memory playback queue rules. Discord and Lavalink stay outside this module."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ QUEUE_PAGE_SIZE = 15
 
 @dataclass(frozen=True)
 class QueuedTrack:
-    """One page that can be resolved to audio later."""
+    """One saved page. Lavalink and LavaSrc open the stream."""
 
     title: str
     page_url: str

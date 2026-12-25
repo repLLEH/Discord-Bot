@@ -9,6 +9,7 @@ from ebilbot.domain.player import clamp_volume
 # One guild, a handful of listeners. Heap stays well below the 2 GiB VPS.
 LAVALINK_VERSION = "4.3.0"
 YOUTUBE_PLUGIN_VERSION = "1.18.2"
+LAVASRC_PLUGIN_VERSION = "4.8.3"
 JVM_XMS = "64m"
 JVM_XMX = "384m"
 JVM_METASPACE = "128m"
@@ -54,7 +55,7 @@ def load_failure_reason(payload: object, *, youtube: bool = False) -> str:
     if "sign in to confirm" in lowered or "not a bot" in lowered:
         return (
             "YouTube просит подтвердить, что вы не бот. "
-            "Нужны Deno, пакет yt-dlp[default] и файл cookies в YOUTUBE_COOKIES."
+            "Проверьте плагин YouTube у Lavalink и исходящий HTTPS к cipher.kikkia.dev."
         )
     if "drm" in lowered:
         return "Этот трек защищён DRM, его нельзя воспроизвести."

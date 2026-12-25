@@ -1,7 +1,7 @@
 """Allowlisted media links and search text for voice playback.
 
 The bot fetches only pages from these hosts. A raw stream URL is not accepted
-from chat: yt-dlp resolves the page after this check.
+from chat. Lavalink opens the page, including Yandex Music through LavaSrc.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
 
-# Popular services whose pages yt-dlp can turn into an audio stream.
+# Popular services whose pages Lavalink or LavaSrc can open.
 # Spotify is absent: its audio is DRM-protected and is not played from a link.
 _EXACT_HOSTS = frozenset(
     {
@@ -89,7 +89,7 @@ def allowlisted_page_url(raw: str) -> str | None:
 
 
 def playback_source_allowed(page_url: str) -> bool:
-    """The page yt-dlp actually resolved must still be on the allowlist."""
+    """The page Lavalink resolved must still be on the allowlist."""
 
     return allowlisted_page_url(page_url) is not None
 
@@ -138,11 +138,16 @@ def is_yandex_music_url(raw: str) -> bool:
     return parsed.scheme in {"http", "https"} and is_yandex_music_host(host)
 
 
-def lavalink_identifier(page_url: str, stream_url: str) -> str:
-    """Yandex Music pages are not a Lavalink source; play the resolved stream."""
+def lavalink_opens_page(page_url: str) -> bool:
+    """True when Lavalink can play this saved page."""
 
-    if is_yandex_music_url(page_url) and _http_stream_url(stream_url):
-        return stream_url.strip()
+    return playback_source_allowed(page_url)
+
+
+def lavalink_identifier(page_url: str, stream_url: str) -> str:
+    """Play the saved page. Lavalink and LavaSrc open the stream themselves."""
+
+    del stream_url
     return page_url
 
 
@@ -153,38 +158,19 @@ def lookup_failure_reason(
     cookies_ready: bool = False,
     cookies_configured: bool = False,
 ) -> str:
-    """Map a yt-dlp failure to a Russian reason. The raw text is not shown."""
+    """Map a lookup failure to a Russian reason. The raw text is not shown."""
 
+    del cookies_ready, cookies_configured
     lowered = detail.casefold()
     if "not a bot" in lowered or "confirm you’re not a bot" in lowered or "confirm you're not a bot" in lowered:
-        if cookies_ready:
-            return (
-                "YouTube отказал в проверке «я не бот», хотя файл cookies уже подключён. "
-                "Обновите cookies на сервере и перезапустите бота. В чат cookies не присылайте."
-            )
-        if cookies_configured:
-            return (
-                "YouTube отказал в проверке «я не бот». "
-                "Путь YOUTUBE_COOKIES задан, но файл cookies на сервере недоступен. "
-                "Положите Netscape cookies.txt рядом с ботом. В чат cookies не присылайте."
-            )
         return (
             "YouTube отказал в проверке «я не бот». "
-            "На сервере нет файла cookies: задайте YOUTUBE_COOKIES или положите youtube-cookies.txt. "
-            "В чат cookies не присылайте."
+            "Проверьте плагин YouTube у Lavalink."
         )
     if "451" in lowered or "unavailable for legal reasons" in lowered:
         return "Яндекс Музыка недоступна с адреса сервера."
     if "yandex music" in lowered or "yandexmusic" in lowered:
-        if "cookie" in lowered or "not available" in lowered:
-            return (
-                "Яндекс Музыка не отдала этот трек. "
-                "Для полной записи на сервере нужна сессия Яндекса в файле cookies. "
-                "В чат cookies не присылайте."
-            )
-        return "Не удалось получить трек Яндекс Музыки."
-    if "javascript runtime" in lowered or "js runtime" in lowered:
-        return "Для YouTube на сервере нет Deno. Поставьте Deno 2.3 или новее и перезапустите бота."
+        return "Не удалось получить трек Яндекс Музыки. Проверьте YANDEX_MUSIC_TOKEN у Lavalink."
     if "private video" in lowered or "this video is private" in lowered:
         return "Ролик закрыт, его нельзя включить."
     if "video unavailable" in lowered or "not available" in lowered:
@@ -192,17 +178,7 @@ def lookup_failure_reason(
     if "drm protected" in lowered:
         return "Этот трек защищён DRM, его нельзя включить."
     if youtube:
-        if cookies_ready:
-            return "YouTube не отдал этот ролик, хотя файл cookies уже подключён."
-        if cookies_configured:
-            return (
-                "YouTube не отдал этот ролик. "
-                "Путь YOUTUBE_COOKIES задан, но файл cookies на сервере недоступен."
-            )
-        return (
-            "YouTube не отдал этот ролик. На сервере нет файла cookies: "
-            "задайте YOUTUBE_COOKIES или положите youtube-cookies.txt."
-        )
+        return "YouTube не отдал этот ролик. Проверьте плагин YouTube у Lavalink."
     return "Не удалось получить аудио по этому запросу."
 
 

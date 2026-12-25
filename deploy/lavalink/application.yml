@@ -9,7 +9,7 @@ plugins:
     enabled: true
     allowSearch: true
     allowDirectVideoIds: true
-    allowDirectPlaylistIds: false
+    allowDirectPlaylistIds: true
     clients:
       - MUSIC
       - ANDROID_VR
@@ -18,14 +18,29 @@ plugins:
       - TV
     # LocalSignatureCipherManager in 1.18.2 cannot parse current player scripts
     # ("Must find sig function"). yt-cipher solves the signature remotely.
-    # Netscape cookies stay with yt-dlp search; this plugin does not read them.
+    # This plugin does not read Netscape cookies.
     remoteCipher:
       url: "https://cipher.kikkia.dev/"
       userAgent: "ebilbot"
+  lavasrc:
+    sources:
+      spotify: false
+      applemusic: false
+      deezer: false
+      yandexmusic: true
+      youtube: false
+      ytdlp: false
+    yandexmusic:
+      accessToken: ${YANDEX_MUSIC_TOKEN:}
+      playlistLoadLimit: 10
+      albumLoadLimit: 20
+      artistLoadLimit: 10
 
 lavalink:
   plugins:
     - dependency: "dev.lavalink.youtube:youtube-plugin:1.18.2"
+      snapshot: false
+    - dependency: "com.github.topi314.lavasrc:lavasrc-plugin:4.8.3"
       snapshot: false
   pluginsDir: "./plugins"
   server:
@@ -59,7 +74,7 @@ lavalink:
     resamplingQuality: LOW
     trackStuckThresholdMs: 10000
     useSeekGhosting: true
-    youtubePlaylistLoadLimit: 1
+    youtubePlaylistLoadLimit: 10
     playerUpdateInterval: 10
     youtubeSearchEnabled: true
     soundcloudSearchEnabled: true
