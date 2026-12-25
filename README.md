@@ -83,7 +83,7 @@ systemctl enable ebilbot-lavalink ebilbot
 systemctl start ebilbot-lavalink ebilbot
 ```
 
-На VPS те же заглушки подставляет `.github/workflows/deploy.yml` и сам ставит unit в `/opt/ebilbot`. Подготовка сервера и секреты SSH — в [docs/deploy.md](docs/deploy.md).
+На VPS те же заглушки подставляет `.github/workflows/deploy.yml` и сам ставит unit бота. Если sudoers ещё не разрешает unit Lavalink, выкладка запускает Lavalink от пользователя бота. Подготовка сервера и секреты SSH — в [docs/deploy.md](docs/deploy.md).
 
 Журнал: `journalctl -u ebilbot -e`. Сбой любой команды пишется туда (`Command <имя> failed: <тип>` и traceback). В чат уходит фраза об ошибке и короткая причина: тип исключения и очищенный текст, без URL и без секретов. Если перезапуски упёрлись в лимит (`result resources`, «Start request repeated too quickly»), сброс: `systemctl reset-failed ebilbot`.
 

@@ -371,6 +371,9 @@ def test_deploy_workflow_stays_off_pull_requests_and_bot_secrets() -> None:
     assert "api.adoptium.net/v3/binary/latest/21/ga/linux/" in remote
     assert "install_java" in remote
     assert 'SCRIPT_DIR/lavalink/application.yml' in remote
+    assert "start_user_lavalink" in remote
+    assert "sudo cannot install ebilbot-lavalink.service" in remote
+    assert "wait_lavalink" in remote
 
 
 @pytest.mark.parametrize(

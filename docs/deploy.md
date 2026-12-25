@@ -59,7 +59,7 @@ ebilbot ALL=(root) NOPASSWD: /usr/bin/systemctl restart ebilbot.service
 ebilbot ALL=(root) NOPASSWD: /usr/bin/systemctl is-active --quiet ebilbot.service
 ```
 
-Проверка синтаксиса: `sudo visudo -cf /etc/sudoers.d/ebilbot`. Если `VPS_APP_DIR` не `/opt/ebilbot`, в первой строке замените оба пути. Имя `ebilbot` в начале строк — это `VPS_USER`.
+Проверка синтаксиса: `sudo visudo -cf /etc/sudoers.d/ebilbot`. Если `VPS_APP_DIR` не `/opt/ebilbot`, в первой строке замените оба пути. Имя `ebilbot` в начале строк — это `VPS_USER`. Строки для `ebilbot-lavalink` нужны, чтобы Lavalink работал как системная служба. Пока их нет, выкладка поднимает тот же процесс без нового sudo.
 
 Unit в репозитории — `deploy/ebilbot.service` и `deploy/ebilbot-lavalink.service`. На сервер они попадают уже с подставленными пользователем и каталогом. Для ручной установки те же заглушки заменяют сами, как в README. Процессы запускаются как `VPS_USER`, не как root. `EnvironmentFile` указывает на `.env`. Stdout и stderr идут в журнал. После пяти неудачных стартов за пять минут systemd перестаёт перезапускать службу. Сброс лимита: `systemctl reset-failed ebilbot` и `systemctl reset-failed ebilbot-lavalink`.
 
@@ -87,6 +87,6 @@ Unit в репозитории — `deploy/ebilbot.service` и `deploy/ebilbot-l
 3. `rsync` обновляет код. `.env`, `data/`, `.venv/`, `.deno/`, `.java/`, корневой `lavalink/`, `youtube-cookies.txt` и `.git/` не копируются и флагом `--delete` не удаляются. Каталог `deploy/lavalink/` копируется: там `application.yml` и `start.sh`.
 4. Если после копирования `.env` или `data/` отличаются от сохранённых, скрипт возвращает серверные копии и не перезапускает бота.
 5. Ставится virtualenv и `requirements.txt`, pip закреплён на `26.3.1`. Если Deno 2.3+ ещё нет в `.deno/bin`, скрипт ставит его туда: через установщик Deno при наличии `unzip`, иначе через zip и `python3`. Если Java 17+ нет ни в `.java/bin`, ни в `PATH`, скрипт скачивает JRE 21 в `.java/`. Конфиг копируется из `deploy/lavalink/application.yml` в `lavalink/`. Если `Lavalink.jar` ещё нет, скрипт скачивает релиз 4.3.0 в `lavalink/`.
-6. Unit Lavalink и unit бота копируются в `/etc/systemd/system/`, службы включаются и перезапускаются. Job падает, если `systemctl is-active` не видит их активными.
+6. Unit бота копируется в `/etc/systemd/system/` по уже выданным sudoers. Если sudoers разрешает unit Lavalink, служба `ebilbot-lavalink` ставится так же. Если этой строки в sudoers ещё нет, выкладка запускает Lavalink от пользователя бота и добавляет `@reboot` в crontab. Job падает, если Lavalink не отвечает на `127.0.0.1:2333` или бот не active.
 
 Журнал служб на сервере: `journalctl -u ebilbot.service -n 40 --no-pager` и `journalctl -u ebilbot-lavalink.service -n 40 --no-pager`. В лог Actions он не копируется.

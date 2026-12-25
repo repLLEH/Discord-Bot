@@ -375,21 +375,120 @@ PY
   mv "$jar.part" "$jar"
 }
 
+lavalink_env() {
+  python3 - "$APP_DIR/.env" <<'PY'
+from pathlib import Path
+import sys
+values = {"LAVALINK_HOST": "127.0.0.1", "LAVALINK_PORT": "2333", "LAVALINK_PASSWORD": ""}
+for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
+    if not line or line.startswith("#") or "=" not in line:
+        continue
+    key, value = line.split("=", 1)
+    if key in values:
+        values[key] = value.strip().strip("'\"")
+print(values["LAVALINK_HOST"])
+print(values["LAVALINK_PORT"])
+print(values["LAVALINK_PASSWORD"])
+PY
+}
+
+stop_user_lavalink() {
+  local pidfile="$APP_DIR/lavalink/lavalink.pid"
+  local pid=""
+  if [[ -f "$pidfile" ]]; then
+    pid=$(cat "$pidfile" || true)
+    if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.5
+      done
+      kill -9 "$pid" 2>/dev/null || true
+    fi
+    rm -f "$pidfile"
+  fi
+  pkill -f "$APP_DIR/lavalink/Lavalink.jar" 2>/dev/null || true
+}
+
+start_user_lavalink() {
+  local pidfile="$APP_DIR/lavalink/lavalink.pid"
+  mkdir -p "$APP_DIR/lavalink/logs"
+  stop_user_lavalink
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "$APP_DIR/deploy/lavalink/start.sh" </dev/null >>"$APP_DIR/lavalink/logs/lavalink.out" 2>&1 &
+  else
+    nohup "$APP_DIR/deploy/lavalink/start.sh" </dev/null >>"$APP_DIR/lavalink/logs/lavalink.out" 2>&1 &
+  fi
+  echo $! > "$pidfile"
+}
+
+wait_lavalink() {
+  local host port password _
+  {
+    read -r host
+    read -r port
+    read -r password
+  } < <(lavalink_env)
+  [[ -n "$password" ]] || die "LAVALINK_PASSWORD is empty"
+  for _ in $(seq 1 45); do
+    if curl -fsS -o /dev/null -H "Authorization: ${password}" "http://${host}:${port}/version"; then
+      return 0
+    fi
+    sleep 1
+  done
+  die "Lavalink did not become ready on ${host}:${port}"
+}
+
+lavalink_cron_line() {
+  printf '%s\n' "@reboot $APP_DIR/deploy/lavalink/start.sh >>$APP_DIR/lavalink/logs/lavalink.out 2>&1"
+}
+
+clear_lavalink_cron() {
+  command -v crontab >/dev/null 2>&1 || return 0
+  local current
+  current=$(crontab -l 2>/dev/null || true)
+  printf '%s\n' "$current" | grep -Fv "$APP_DIR/deploy/lavalink/start.sh" | crontab - || true
+}
+
+ensure_lavalink_cron() {
+  command -v crontab >/dev/null 2>&1 || return 0
+  local current line
+  line=$(lavalink_cron_line)
+  current=$(crontab -l 2>/dev/null || true)
+  if printf '%s\n' "$current" | grep -Fxq "$line"; then
+    return 0
+  fi
+  printf '%s\n%s\n' "$current" "$line" | crontab -
+}
+
 install_service() {
   local rendered="$APP_DIR/deploy/ebilbot.service.rendered"
   local lavalink_rendered="$APP_DIR/deploy/ebilbot-lavalink.service.rendered"
+  local lavalink_systemd=0
   [[ -f "$rendered" ]] || die "Rendered unit is missing"
   [[ -f "$lavalink_rendered" ]] || die "Rendered Lavalink unit is missing"
-  sudo -n /usr/bin/install -m 644 -o root -g root -T "$lavalink_rendered" /etc/systemd/system/ebilbot-lavalink.service
+  if sudo -n /usr/bin/install -m 644 -o root -g root -T "$lavalink_rendered" /etc/systemd/system/ebilbot-lavalink.service; then
+    lavalink_systemd=1
+  else
+    echo "sudo cannot install ebilbot-lavalink.service. Starting Lavalink as the deploy user." >&2
+  fi
   sudo -n /usr/bin/install -m 644 -o root -g root -T "$rendered" /etc/systemd/system/ebilbot.service
   sudo -n /usr/bin/systemctl daemon-reload
-  sudo -n /usr/bin/systemctl enable --now ebilbot-lavalink.service
-  sudo -n /usr/bin/systemctl restart ebilbot-lavalink.service
+  if (( lavalink_systemd )); then
+    stop_user_lavalink
+    clear_lavalink_cron
+    sudo -n /usr/bin/systemctl enable --now ebilbot-lavalink.service
+    sudo -n /usr/bin/systemctl restart ebilbot-lavalink.service
+    if ! sudo -n /usr/bin/systemctl is-active --quiet ebilbot-lavalink.service; then
+      die "ebilbot-lavalink.service is not active. On the server: journalctl -u ebilbot-lavalink.service -n 40 --no-pager"
+    fi
+  else
+    start_user_lavalink
+    ensure_lavalink_cron
+  fi
+  wait_lavalink
   sudo -n /usr/bin/systemctl enable --now ebilbot.service
   sudo -n /usr/bin/systemctl restart ebilbot.service
-  if ! sudo -n /usr/bin/systemctl is-active --quiet ebilbot-lavalink.service; then
-    die "ebilbot-lavalink.service is not active. On the server: journalctl -u ebilbot-lavalink.service -n 40 --no-pager"
-  fi
   if ! sudo -n /usr/bin/systemctl is-active --quiet ebilbot.service; then
     die "ebilbot.service is not active. On the server: journalctl -u ebilbot.service -n 40 --no-pager"
   fi

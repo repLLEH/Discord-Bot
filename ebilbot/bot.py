@@ -66,10 +66,16 @@ class EbilBot(commands.Bot):
         if not self.settings.lavalink_password:
             logger.error("LAVALINK_PASSWORD is empty; voice playback will fail")
             return
-        try:
-            await connect(self)
-        except Exception as exc:
-            logger.error("Could not connect to Lavalink: %s", type(exc).__name__)
+        last_error = "Error"
+        for attempt in range(1, 16):
+            try:
+                await connect(self)
+                return
+            except Exception as exc:
+                last_error = type(exc).__name__
+                logger.warning("Lavalink is not ready yet (%s/15): %s", attempt, last_error)
+                await asyncio.sleep(2)
+        logger.error("Could not connect to Lavalink: %s", last_error)
 
     async def load_features(self) -> None:
         if self.services is None:
