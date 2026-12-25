@@ -181,6 +181,25 @@ def test_apply_restores_env_and_does_not_print_it(tmp_path: Path) -> None:
     assert "replaced" not in combined
 
 
+def test_apply_allows_live_bot_to_rewrite_state(tmp_path: Path) -> None:
+    _home, app, env = _server(tmp_path)
+    assert run(REMOTE, "backup", env=env).returncode == 0
+    (app / "data" / "state.json").write_text('{"kept":false,"live":true}\n', encoding="utf-8")
+    result = run(REMOTE, "apply", env=env)
+    assert result.returncode == 0, result.stderr
+    assert (app / "data" / "state.json").read_text(encoding="utf-8") == '{"kept":false,"live":true}\n'
+
+
+def test_apply_restores_data_when_a_saved_file_disappears(tmp_path: Path) -> None:
+    _home, app, env = _server(tmp_path)
+    assert run(REMOTE, "backup", env=env).returncode == 0
+    (app / "data" / "state.json").unlink()
+    result = run(REMOTE, "apply", env=env)
+    assert result.returncode != 0
+    assert (app / "data" / "state.json").read_text(encoding="utf-8") == '{"kept":true}\n'
+    assert "rsync changed data/" in result.stderr
+
+
 def test_apply_keeps_state_and_renders_unit(tmp_path: Path) -> None:
     _home, app, env = _server(tmp_path)
     assert run(REMOTE, "backup", env=env).returncode == 0

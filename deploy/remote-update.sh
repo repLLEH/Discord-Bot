@@ -113,6 +113,22 @@ restore_data() {
   cp -a "$BACKUP_DIR/payload/data" "$APP_DIR/data"
 }
 
+data_backup_intact() {
+  local backup="$BACKUP_DIR/payload/data"
+  local live="$APP_DIR/data"
+  local path rel
+  [[ -d "$live" && ! -L "$live" ]] || return 1
+  # The running bot may rewrite state.json between backup and apply.
+  # Fail only if rsync removed the directory or a file that was backed up.
+  while IFS= read -r -d '' path; do
+    rel=${path#"$backup"/}
+    if [[ ! -e "$live/$rel" ]]; then
+      return 1
+    fi
+  done < <(find "$backup" -mindepth 1 -print0)
+  return 0
+}
+
 preserve_server_state() {
   if [[ -f "$BACKUP_DIR/payload/.marker-env" ]]; then
     if [[ ! -f "$APP_DIR/.env" ]] || ! cmp -s "$BACKUP_DIR/payload/.env" "$APP_DIR/.env"; then
@@ -121,7 +137,7 @@ preserve_server_state() {
     fi
   fi
   if [[ -f "$BACKUP_DIR/payload/.marker-data" ]]; then
-    if [[ ! -d "$APP_DIR/data" ]] || ! diff -qr "$BACKUP_DIR/payload/data" "$APP_DIR/data" >/dev/null; then
+    if ! data_backup_intact; then
       restore_data
       die "rsync changed data/. Restored the server copy and did not restart."
     fi
