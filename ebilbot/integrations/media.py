@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from io import BufferedIOBase
 from pathlib import Path
@@ -132,21 +134,22 @@ class YtDlpResolver:
 
         targets = [request.url] if request.url is not None else [f"ytsearch1:{request.query}", f"scsearch1:{request.query}"]
         cookies = cookie_file_ready(self.cookies)
-        options = _ydl_options(self.cookies if cookies else None, download=False)
         info: object = None
         last_error: Exception | None = None
         youtube_error: Exception | None = None
-        with yt_dlp.YoutubeDL(options) as ydl:
-            for target in targets:
-                try:
-                    info = ydl.extract_info(target, download=False)
-                    last_error = None
-                    break
-                except Exception as exc:
-                    last_error = exc
-                    if target.startswith("ytsearch") or (request.url is not None and "youtu" in request.url):
-                        youtube_error = exc
-                    logger.warning("Media lookup failed: %s", type(exc).__name__)
+        with writable_cookie_copy(self.cookies if cookies else None) as cookie_copy:
+            options = _ydl_options(cookie_copy, download=False)
+            with yt_dlp.YoutubeDL(options) as ydl:
+                for target in targets:
+                    try:
+                        info = ydl.extract_info(target, download=False)
+                        last_error = None
+                        break
+                    except Exception as exc:
+                        last_error = exc
+                        if target.startswith("ytsearch") or (request.url is not None and "youtu" in request.url):
+                            youtube_error = exc
+                        logger.warning("Media lookup failed: %s", type(exc).__name__)
         if last_error is not None or not isinstance(info, dict):
             chosen = youtube_error or last_error
             detail = "" if chosen is None else str(chosen)
@@ -185,10 +188,11 @@ class YtDlpResolver:
         import yt_dlp
 
         cookies = cookie_file_ready(self.cookies)
-        options = _ydl_options(self.cookies if cookies else None, download=False, playlist=True)
         try:
-            with yt_dlp.YoutubeDL(options) as ydl:
-                info = ydl.extract_info(url, download=False)
+            with writable_cookie_copy(self.cookies if cookies else None) as cookie_copy:
+                options = _ydl_options(cookie_copy, download=False, playlist=True)
+                with yt_dlp.YoutubeDL(options) as ydl:
+                    info = ydl.extract_info(url, download=False)
         except Exception as exc:
             logger.warning("Playlist lookup failed: %s", type(exc).__name__)
             youtube = "youtu" in url
@@ -234,6 +238,28 @@ def cookie_file_ready(path: Path | None) -> bool:
         return path.is_file() and os.access(path, os.R_OK) and path.stat().st_size > 0
     except OSError:
         return False
+
+
+@contextmanager
+def writable_cookie_copy(path: Path | None) -> Iterator[Path | None]:
+    """Give yt-dlp a writable cookies copy.
+
+    YoutubeDL.close() dumps cookies back to cookiefile. The bot unit mounts the
+    app directory read-only, so the original file cannot be that dump target.
+    """
+
+    if path is None or not cookie_file_ready(path):
+        yield None
+        return
+    fd, raw = tempfile.mkstemp(prefix="ebilbot-yt-cookies-", suffix=".txt")
+    copied = Path(raw)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(path.read_bytes())
+        os.chmod(copied, 0o600)
+        yield copied
+    finally:
+        copied.unlink(missing_ok=True)
 
 
 def _runtime_path(name: str) -> str | None:

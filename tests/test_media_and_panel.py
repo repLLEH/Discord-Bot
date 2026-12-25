@@ -16,7 +16,13 @@ from ebilbot.domain.media import (
     parse_media_request,
     track_block_reason,
 )
-from ebilbot.integrations.media import PipedTrack, YtDlpResolver, cookie_file_ready, tracks_from_playlist_info
+from ebilbot.integrations.media import (
+    PipedTrack,
+    YtDlpResolver,
+    cookie_file_ready,
+    tracks_from_playlist_info,
+    writable_cookie_copy,
+)
 from ebilbot.features.settings_panel import SettingsPanel
 from tests.fakes import FakeChannel, FakeCtx, FakeGuild
 
@@ -236,9 +242,71 @@ def test_resolver_passes_readable_cookie_file(tmp_path: Path, monkeypatch: pytes
     resolver = YtDlpResolver(cookie)
     resolved = resolver._resolve_sync(parse_media_request("https://youtu.be/dQw4w9WgXcQ"))  # type: ignore[arg-type]
     assert not isinstance(resolved, str)
-    assert seen.get("cookiefile") == str(cookie.resolve())
+    cookiefile = seen.get("cookiefile")
+    assert isinstance(cookiefile, str)
+    assert cookiefile != str(cookie.resolve())
+    assert Path(cookiefile).name.startswith("ebilbot-yt-cookies-")
+    assert not Path(cookiefile).exists()
+    assert cookie.read_text(encoding="utf-8").startswith("# Netscape HTTP Cookie File")
     assert cookie_file_ready(cookie)
     assert not cookie_file_ready(tmp_path / "missing.txt")
+
+
+def test_playlist_lookup_does_not_write_readonly_cookies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cookie = tmp_path / "youtube-cookies.txt"
+    original = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tFALSE\t0\tA\tB\n"
+    cookie.write_text(original, encoding="utf-8")
+    cookie.chmod(0o444)
+    seen: dict[str, object] = {}
+
+    class FakeYDL:
+        def __init__(self, options: dict[str, object]) -> None:
+            seen.update(options)
+            cookiefile = options.get("cookiefile")
+            if isinstance(cookiefile, str):
+                Path(cookiefile).write_text(original + "# dumped\n", encoding="utf-8")
+
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            cookiefile = seen.get("cookiefile")
+            if isinstance(cookiefile, str):
+                Path(cookiefile).write_text(original + "# closed\n", encoding="utf-8")
+
+        def extract_info(self, target: str, download: bool = False) -> dict[str, object]:
+            del target, download
+            return {
+                "entries": [
+                    {
+                        "title": "Song",
+                        "webpage_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                        "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    }
+                ]
+            }
+
+    monkeypatch.setattr("yt_dlp.YoutubeDL", FakeYDL)
+    collected = YtDlpResolver(cookie)._collect_playlist_sync("https://www.youtube.com/playlist?list=PLabc")
+    assert not isinstance(collected, str)
+    assert collected.tracks[0].page_url == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    cookiefile = seen.get("cookiefile")
+    assert isinstance(cookiefile, str)
+    assert Path(cookiefile) != cookie.resolve()
+    assert cookie.read_text(encoding="utf-8") == original
+
+
+def test_writable_cookie_copy_lets_ytdlp_close_readonly_source(tmp_path: Path) -> None:
+    import yt_dlp
+
+    cookie = tmp_path / "youtube-cookies.txt"
+    cookie.write_text("# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tFALSE\t0\tA\tB\n", encoding="utf-8")
+    cookie.chmod(0o444)
+    with writable_cookie_copy(cookie) as copied:
+        assert copied is not None
+        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True, "cookiefile": str(copied)}):
+            pass
+    assert cookie.read_text(encoding="utf-8").startswith("# Netscape HTTP Cookie File")
 
 
 def test_resolver_reports_missing_cookies_on_youtube_bot_check(
